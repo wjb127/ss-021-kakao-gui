@@ -119,9 +119,6 @@ struct MainWindowView: View {
 
     private var unifiedTitlebar: some View {
         HStack(spacing: 12) {
-            // Reserve space for native macOS traffic light buttons under .hiddenTitleBar
-            Spacer().frame(width: 70)
-
             HStack(spacing: 7) {
                 DeskMarkImage(size: 22, cornerRadius: 5)
                 Text("카카오 인박스")
@@ -249,7 +246,7 @@ struct MainWindowView: View {
                 }
             }
         }
-        .padding(.trailing, 14)
+        .padding(.horizontal, 16)
         .frame(height: 48)
         .background(CraftTheme.titlebarBg)
     }
