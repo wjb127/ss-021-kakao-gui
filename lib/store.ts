@@ -7,6 +7,10 @@ import type {
   CategoriesFile,
   Category,
   ClientRequest,
+  ExternalChannel,
+  ExternalMessage,
+  ExternalThread,
+  ExternalThreadStatus,
   Message,
   MessageCursor,
   MessagePage,
@@ -886,4 +890,345 @@ export function getLastMessagePreviews(): Map<string, string> {
     result.set(row.chat_id, formatPreviewText(row.text ?? "", row.type ?? "text"));
   }
   return result;
+}
+
+// ─── 외부 알림 (크몽·숨고·카톡 알림 묶음) ─────────────────────────────────────
+
+interface ExternalThreadRow {
+  id: number;
+  thread_key: string;
+  channel: ExternalChannel;
+  chat_id: string | null;
+  title: string;
+  actionable: number;
+  status: ExternalThreadStatus;
+  first_at: string;
+  last_at: string;
+  done_at: string | null;
+  notified: number;
+  message_count: number;
+  preview: string | null;
+}
+
+interface ExternalMessageRow {
+  id: number;
+  thread_id: number;
+  rec_id: number;
+  body: string;
+  at: string;
+}
+
+const EXTERNAL_THREAD_SELECT = `
+  SELECT t.*,
+         (SELECT COUNT(*) FROM external_messages m WHERE m.thread_id = t.id) AS message_count,
+         (SELECT m.body FROM external_messages m WHERE m.thread_id = t.id
+          ORDER BY m.at DESC, m.id DESC LIMIT 1) AS preview
+  FROM external_threads t`;
+
+function rowToExternalThread(row: ExternalThreadRow): ExternalThread {
+  return {
+    id: row.id,
+    threadKey: row.thread_key,
+    channel: row.channel,
+    chatId: row.chat_id,
+    title: row.title,
+    actionable: row.actionable === 1,
+    status: row.status,
+    firstAt: row.first_at,
+    lastAt: row.last_at,
+    doneAt: row.done_at,
+    notified: row.notified === 1,
+    messageCount: row.message_count,
+    preview: row.preview ?? "",
+  };
+}
+
+function rowToExternalMessage(row: ExternalMessageRow): ExternalMessage {
+  return {
+    id: row.id,
+    threadId: row.thread_id,
+    recId: row.rec_id,
+    body: row.body,
+    at: row.at,
+  };
+}
+
+/** 이미 저장한 알림인지 (rec_id 기준) */
+export function hasExternalMessage(recId: number): boolean {
+  return Boolean(
+    getDb().prepare("SELECT 1 FROM external_messages WHERE rec_id = ?").get(recId),
+  );
+}
+
+/**
+ * 이어 붙일 열린 묶음을 찾는다.
+ * sinceAt 을 주면 last_at 이 그 시각 이후인 묶음만 본다 (크몽·숨고 연속 알림 묶기용).
+ * actionable 을 주면 같은 판정의 묶음만 본다 (광고와 일반 메시지를 섞지 않음).
+ */
+export function findOpenExternalThread(
+  threadKey: string,
+  opts?: { sinceAt?: string; actionable?: boolean },
+): ExternalThread | null {
+  const where = ["t.thread_key = ?", "t.status = 'open'"];
+  const params: Array<string | number> = [threadKey];
+  if (opts?.sinceAt) {
+    where.push("t.last_at >= ?");
+    params.push(opts.sinceAt);
+  }
+  if (opts?.actionable !== undefined) {
+    where.push("t.actionable = ?");
+    params.push(opts.actionable ? 1 : 0);
+  }
+  const row = getDb()
+    .prepare(`${EXTERNAL_THREAD_SELECT} WHERE ${where.join(" AND ")} ORDER BY t.id DESC LIMIT 1`)
+    .get(...params) as ExternalThreadRow | undefined;
+  return row ? rowToExternalThread(row) : null;
+}
+
+export function createExternalThread(input: {
+  threadKey: string;
+  channel: ExternalChannel;
+  chatId: string | null;
+  title: string;
+  actionable: boolean;
+  at: string;
+}): number {
+  const result = getDb()
+    .prepare(
+      `INSERT INTO external_threads
+         (thread_key, channel, chat_id, title, actionable, status, first_at, last_at)
+       VALUES (?, ?, ?, ?, ?, 'open', ?, ?)`,
+    )
+    .run(
+      input.threadKey,
+      input.channel,
+      input.chatId,
+      input.title,
+      input.actionable ? 1 : 0,
+      input.at,
+      input.at,
+    );
+  return Number(result.lastInsertRowid);
+}
+
+/**
+ * 묶음에 메시지 한 건을 넣고 last_at 을 늦은 쪽으로 갱신한다.
+ * 같은 rec_id 가 이미 있으면 넣지 않고 false 를 돌려준다.
+ */
+export function appendExternalMessage(input: {
+  threadId: number;
+  recId: number;
+  body: string;
+  at: string;
+}): boolean {
+  const db = getDb();
+  const run = db.transaction(() => {
+    const inserted = db
+      .prepare(
+        "INSERT OR IGNORE INTO external_messages (thread_id, rec_id, body, at) VALUES (?, ?, ?, ?)",
+      )
+      .run(input.threadId, input.recId, input.body, input.at);
+    if (inserted.changes === 0) return false;
+    db.prepare(
+      "UPDATE external_threads SET last_at = MAX(last_at, ?) WHERE id = ?",
+    ).run(input.at, input.threadId);
+    return true;
+  });
+  return run();
+}
+
+export function getExternalThread(id: number): ExternalThread | null {
+  const row = getDb()
+    .prepare(`${EXTERNAL_THREAD_SELECT} WHERE t.id = ?`)
+    .get(id) as ExternalThreadRow | undefined;
+  return row ? rowToExternalThread(row) : null;
+}
+
+export function listExternalThreads(opts?: {
+  status?: ExternalThreadStatus;
+  channels?: ExternalChannel[];
+  limit?: number;
+}): ExternalThread[] {
+  const where: string[] = [];
+  const params: Array<string | number> = [];
+  if (opts?.status) {
+    where.push("t.status = ?");
+    params.push(opts.status);
+  }
+  if (opts?.channels && opts.channels.length > 0) {
+    where.push(`t.channel IN (${opts.channels.map(() => "?").join(",")})`);
+    params.push(...opts.channels);
+  }
+  const limit = Math.max(1, Math.min(500, opts?.limit ?? 100));
+  const sql = `${EXTERNAL_THREAD_SELECT}
+    ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
+    ORDER BY t.last_at DESC, t.id DESC LIMIT ?`;
+  const rows = getDb().prepare(sql).all(...params, limit) as ExternalThreadRow[];
+  return rows.map(rowToExternalThread);
+}
+
+export function listExternalMessages(threadId: number, limit = 200): ExternalMessage[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT * FROM external_messages WHERE thread_id = ?
+       ORDER BY at ASC, id ASC LIMIT ?`,
+    )
+    .all(threadId, Math.max(1, Math.min(1000, limit))) as ExternalMessageRow[];
+  return rows.map(rowToExternalMessage);
+}
+
+/** 완료 처리(done_at 기록) 또는 다시 열기(done_at 비움). 묶음이 없으면 false */
+export function setExternalThreadStatus(
+  id: number,
+  status: ExternalThreadStatus,
+  now: Date = new Date(),
+): boolean {
+  const result = getDb()
+    .prepare("UPDATE external_threads SET status = ?, done_at = ? WHERE id = ?")
+    .run(status, status === "done" ? now.toISOString() : null, id);
+  return result.changes > 0;
+}
+
+export function markExternalThreadNotified(id: number): void {
+  getDb().prepare("UPDATE external_threads SET notified = 1 WHERE id = ?").run(id);
+}
+
+/**
+ * 완료한 지 days 일이 지난 묶음과 그 메시지를 지운다.
+ * foreign_keys 를 켜지 않은 DB 라 메시지를 먼저 지우고 묶음을 지운다 (한 트랜잭션).
+ */
+export function pruneDoneExternalThreads(days = 30, now: Date = new Date()): number {
+  const db = getDb();
+  const cutoff = new Date(now.getTime() - days * 86_400_000).toISOString();
+  const run = db.transaction(() => {
+    db.prepare(
+      `DELETE FROM external_messages WHERE thread_id IN (
+         SELECT id FROM external_threads
+         WHERE status = 'done' AND COALESCE(done_at, last_at) < ?
+       )`,
+    ).run(cutoff);
+    return db
+      .prepare(
+        "DELETE FROM external_threads WHERE status = 'done' AND COALESCE(done_at, last_at) < ?",
+      )
+      .run(cutoff).changes;
+  });
+  return run();
+}
+
+/** 수집기 이벤트 한 건 (시각은 ISO 문자열) */
+export interface ExternalEventInput {
+  recId: number;
+  channel: ExternalChannel;
+  chatId: string | null;
+  title: string;
+  body: string;
+  at: string;
+  actionable: boolean;
+}
+
+/** 크몽·숨고처럼 대화 ID 가 없는 알림을 한 묶음으로 보는 간격 (레이더 burstGap) */
+export const EXTERNAL_BURST_GAP_SEC = 120;
+
+/**
+ * 수집기 이벤트를 묶음에 넣고 가져오기 커서를 한 트랜잭션으로 갱신한다 (레이더 Store.ingest 규칙).
+ * - 카톡 + 방 번호: `kakao:<chatId>` 열린 묶음에 시간 제한 없이 이어 붙인다
+ * - 그 밖(크몽·숨고, 방 번호 없는 카톡): 채널 이름 묶음 중 120초 안 + 같은 actionable 묶음에 붙인다
+ * - 이미 저장한 rec_id 는 건너뛴다
+ * 돌려주는 값: 새로 만든 묶음 id 목록, 실제로 저장한 rec_id 목록
+ */
+export function ingestExternalEvents(
+  events: ExternalEventInput[],
+  cursor: { key: string; value: string },
+): { created: number[]; insertedRecIds: number[] } {
+  const db = getDb();
+  const run = db.transaction(() => {
+    const created: number[] = [];
+    const insertedRecIds: number[] = [];
+    for (const event of events) {
+      if (hasExternalMessage(event.recId)) continue;
+      const byRoom = event.channel === "kakao" && event.chatId !== null;
+      const threadKey = byRoom ? `kakao:${event.chatId}` : event.channel;
+      const sinceAt = new Date(
+        new Date(event.at).getTime() - EXTERNAL_BURST_GAP_SEC * 1000,
+      ).toISOString();
+      const open = byRoom
+        ? findOpenExternalThread(threadKey)
+        : findOpenExternalThread(threadKey, { sinceAt, actionable: event.actionable });
+      let threadId: number;
+      if (open) {
+        threadId = open.id;
+      } else {
+        threadId = createExternalThread({
+          threadKey,
+          channel: event.channel,
+          chatId: event.chatId,
+          title: event.title,
+          actionable: event.actionable,
+          at: event.at,
+        });
+        created.push(threadId);
+      }
+      if (appendExternalMessage({ threadId, recId: event.recId, body: event.body, at: event.at })) {
+        insertedRecIds.push(event.recId);
+      }
+    }
+    setSetting(cursor.key, cursor.value);
+    return { created, insertedRecIds };
+  });
+  return run();
+}
+
+// ─── 외부 알림 병행 관찰 (건수만 — 제목·본문은 돌려주지 않는다) ──────────────
+
+export type ExternalChannelCounts = Record<ExternalChannel, number>;
+
+function emptyChannelCounts(): ExternalChannelCounts {
+  return { kmong: 0, soomgo: 0, kakao: 0 };
+}
+
+function toChannelCounts(rows: Array<{ channel: string; n: number }>): ExternalChannelCounts {
+  const counts = emptyChannelCounts();
+  for (const row of rows) {
+    if (row.channel === "kmong" || row.channel === "soomgo" || row.channel === "kakao") {
+      counts[row.channel] = row.n;
+    }
+  }
+  return counts;
+}
+
+/**
+ * sinceIso 이후 채널별 건수. 시각은 toISOString 형식이라 문자열 비교로 충분하다.
+ * - messages: 받은 메시지(알림) 수 (external_messages.at 기준)
+ * - threads: 새로 생긴 묶음 수 (external_threads.first_at 기준)
+ */
+export function countExternalSince(sinceIso: string): {
+  messages: ExternalChannelCounts;
+  threads: ExternalChannelCounts;
+} {
+  const db = getDb();
+  const messages = db
+    .prepare(
+      `SELECT t.channel AS channel, COUNT(*) AS n
+       FROM external_messages m JOIN external_threads t ON t.id = m.thread_id
+       WHERE m.at >= ? GROUP BY t.channel`,
+    )
+    .all(sinceIso) as Array<{ channel: string; n: number }>;
+  const threads = db
+    .prepare(
+      `SELECT channel, COUNT(*) AS n FROM external_threads
+       WHERE first_at >= ? GROUP BY channel`,
+    )
+    .all(sinceIso) as Array<{ channel: string; n: number }>;
+  return { messages: toChannelCounts(messages), threads: toChannelCounts(threads) };
+}
+
+/** 지금 열려 있는 묶음 수 (채널별) */
+export function countOpenExternalThreads(): ExternalChannelCounts {
+  const rows = getDb()
+    .prepare(
+      "SELECT channel, COUNT(*) AS n FROM external_threads WHERE status = 'open' GROUP BY channel",
+    )
+    .all() as Array<{ channel: string; n: number }>;
+  return toChannelCounts(rows);
 }

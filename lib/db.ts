@@ -161,6 +161,40 @@ export function getDb(): Database.Database {
       last_msg_ts       TEXT,                -- 마지막으로 추출에 포함한 메시지 timestamp
       last_extracted_at TEXT NOT NULL
     );
+
+    -- 외부 알림 묶음 (수집기가 macOS 알림 DB 에서 읽은 크몽·숨고·카톡 알림)
+    -- 시각은 ISO 문자열(UTC). 완료 후 30일 지나면 워커가 지운다
+    CREATE TABLE IF NOT EXISTS external_threads (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      thread_key TEXT NOT NULL,              -- kakao:<chatId> | kmong | soomgo
+      channel    TEXT NOT NULL CHECK (channel IN ('kmong','soomgo','kakao')),
+      chat_id    TEXT,                       -- 카톡 방 번호 (크몽·숨고는 NULL)
+      title      TEXT NOT NULL,
+      actionable INTEGER NOT NULL DEFAULT 1,   -- 광고·공지성 알림이면 0 (레이더 wants_draft)
+      status     TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','done')),
+      first_at   TEXT NOT NULL,
+      last_at    TEXT NOT NULL,
+      done_at    TEXT,
+      notified   INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_external_threads_key
+      ON external_threads(thread_key, status, last_at);
+
+    CREATE INDEX IF NOT EXISTS idx_external_threads_status
+      ON external_threads(status, last_at DESC);
+
+    -- 외부 알림 메시지 (rec_id = macOS 알림 DB 번호, 중복 저장 방지)
+    CREATE TABLE IF NOT EXISTS external_messages (
+      id        INTEGER PRIMARY KEY AUTOINCREMENT,
+      thread_id INTEGER NOT NULL,
+      rec_id    INTEGER NOT NULL UNIQUE,
+      body      TEXT NOT NULL,
+      at        TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_external_messages_thread
+      ON external_messages(thread_id, at);
   `);
 
   const messageColumns = new Set(

@@ -21,6 +21,18 @@ final class InboxStore: ObservableObject {
     @Published var totalMessages = 0
     @Published var admin = false
 
+    // 외부 알림 묶음 (크몽·숨고, 관리자만)
+    // ★ selected(카톡 방)와 selectedExternal 은 동시에 잡히지 않는다.
+    //   외부 묶음을 고르면 selected 를 비워 가운데 영역에 카톡 작성창이 뜨지 않게 한다
+    @Published var externalThreads: [ExternalThread] = []
+    @Published var selectedExternal: Int?
+    // 가운데 외부 화면용 상세 (selectedExternal 의 받은 메시지)
+    @Published var externalDetail: ExternalThreadDetail?
+    @Published var externalDetailLoading = false
+    // 대화 목록이 '외부' 필터인지. 켜져 있으면 refresh() 가 카톡 방을 자동으로 고르지 않는다
+    // (완료 처리로 외부 선택이 풀려도 작성창 있는 카톡 화면이 끼어들지 않게)
+    @Published var externalFilterOn = false
+
     // Workspace coordination
     @Published var activeTab: WorkspaceTab = .inbox
     @Published var textMode = false
@@ -101,6 +113,10 @@ final class InboxStore: ObservableObject {
         selected = nil
         rooms = []
         entries = []
+        externalThreads = []
+        selectedExternal = nil
+        externalDetail = nil
+        externalFilterOn = false
         issue = ""
         revision = nil
         updateDockBadge()
@@ -167,6 +183,9 @@ final class InboxStore: ObservableObject {
                 entries = []
                 selected = nil
                 rooms = []
+                externalThreads = []
+                selectedExternal = nil
+                externalDetail = nil
                 messageCache.removeAll()
                 cacheOrder.removeAll()
             }
@@ -176,7 +195,13 @@ final class InboxStore: ObservableObject {
 
             let fresh = try JSONDecoder().decode([Room].self, from: await request("/api/chats"))
             rooms = fresh
-            if !fresh.contains(where: { $0.id == selected }) {
+            if !admin {
+                externalThreads = []
+                selectedExternal = nil
+                externalDetail = nil
+            }
+            // 외부 묶음을 보고 있거나 '외부' 필터면 카톡 방을 다시 고르지 않는다 (작성창이 되살아나지 않게)
+            if selectedExternal == nil && !externalFilterOn && !fresh.contains(where: { $0.id == selected }) {
                 selected = fresh.first(where: { $0.category == "client" })?.id ?? fresh.first?.id
                 entries = []
             }
@@ -196,6 +221,7 @@ final class InboxStore: ObservableObject {
     }
 
     func selectRoom(_ id: String, jumpToMessageId: String? = nil) {
+        selectedExternal = nil
         if selected != id {
             selected = id
             if let cached = messageCache[id] {
@@ -366,6 +392,119 @@ final class InboxStore: ObservableObject {
             messageCache.removeValue(forKey: roomId)
             await refresh()
             showToast("수동 대화를 삭제했습니다")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    // MARK: - 외부 알림 묶음 (관리자 전용 /api/external)
+
+    // 크몽·숨고 열린 묶음 목록. request() 는 403 이면 entries 를 비우므로 관리자일 때만 부른다.
+    // 실패해도 카톡 목록·issue 는 건드리지 않고 토스트만 띄운다
+    func loadExternal() async {
+        guard admin else {
+            externalThreads = []
+            return
+        }
+        do {
+            let list = try JSONDecoder().decode(ExternalThreadList.self, from: await request("/api/external"))
+            externalThreads = list.threads
+        } catch {
+            if !Task.isCancelled {
+                showToast("외부 알림을 불러오지 못했습니다: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    // 대화 목록 '외부' 필터 켜고 끄기 (RoomListView 가 부른다).
+    // 켤 때: 보고 있던 카톡 방 선택을 비워 외부 목록 옆에 카톡 작성창이 남지 않게 한다.
+    // 끌 때: 남아 있는 외부 선택을 푼다 (탭을 오가며 목록이 '고객' 으로 돌아온 경우 등). 카톡 방 재선택은 RoomListView 가 한다
+    func setExternalFilter(_ on: Bool) {
+        externalFilterOn = on
+        if on {
+            if selectedExternal == nil && selected != nil {
+                selected = nil
+                entries = []
+                hasMore = false
+                totalMessages = 0
+                loadedRoom = nil
+            }
+        } else if selectedExternal != nil {
+            selectedExternal = nil
+            externalDetail = nil
+        }
+    }
+
+    // 외부 묶음 선택. 카톡 방 선택(selected)과 메시지를 비워 가운데 영역에 작성창이 뜨지 않게 한다
+    func selectExternal(_ id: Int) {
+        if selectedExternal != id { externalDetail = nil }
+        selectedExternal = id
+        selected = nil
+        entries = []
+        hasMore = false
+        totalMessages = 0
+        loadedRoom = nil
+        activeTab = .inbox
+    }
+
+    // 외부 묶음 상세 (GET /api/external?id=). 응답이 오는 사이 다른 묶음을 고르면 결과를 버린다.
+    // 묶음이 사라졌으면(404: 30일 정리 등) 선택을 풀고 목록을 다시 읽는다
+    func loadExternalDetail(_ id: Int, showSpinner: Bool = false) async {
+        guard admin else { return }
+        if showSpinner { externalDetailLoading = true }
+        defer { if selectedExternal == id { externalDetailLoading = false } }
+        do {
+            let data = try await request("/api/external?id=\(id)")
+            guard selectedExternal == id, !Task.isCancelled else { return }
+            externalDetail = try JSONDecoder().decode(ExternalThreadDetail.self, from: data)
+        } catch {
+            guard selectedExternal == id, !Task.isCancelled else { return }
+            if (error as NSError).code == 404 {
+                selectedExternal = nil
+                externalDetail = nil
+                await loadExternal()
+            } else {
+                showToast("외부 알림을 불러오지 못했습니다: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    // 사이트 메시지함 열기. 답장은 사람이 사이트에서 직접 한다 (이 앱에서 보내지 않음).
+    // 레이더와 같이 로그인 세션이 있는 ego lite 를 먼저 쓰고, 없으면 기본 브라우저
+    func openExternalSite(_ channel: String) {
+        let address: String
+        switch channel {
+        case "kmong": address = "https://kmong.com/inboxes"
+        case "soomgo": address = "https://soomgo.com/pro/chats"
+        default: return
+        }
+        guard let url = URL(string: address) else { return }
+        if let ego = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.citrolabs.ego.lite") {
+            NSWorkspace.shared.open([url], withApplicationAt: ego, configuration: NSWorkspace.OpenConfiguration())
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    // 외부 묶음 완료 처리 (POST /api/external).
+    // 완료한 묶음이 선택돼 있었으면 목록의 다음 묶음을 고른다 (없으면 선택 없음 — 카톡 방으로 넘어가지 않음)
+    func completeExternal(_ id: Int) async {
+        do {
+            _ = try await request("/api/external", body: ["id": id, "status": "done"])
+            let wasSelected = selectedExternal == id
+            let oldIndex = externalThreads.firstIndex(where: { $0.id == id })
+            await loadExternal()
+            if wasSelected && selectedExternal == id {
+                let remaining = externalThreads.filter { $0.id != id }
+                if remaining.isEmpty {
+                    selectedExternal = nil
+                    externalDetail = nil
+                } else {
+                    let next = remaining[min(oldIndex ?? 0, remaining.count - 1)]
+                    selectExternal(next.id)
+                }
+            }
+            showToast("완료 처리했습니다")
         } catch {
             showToast(error.localizedDescription)
         }

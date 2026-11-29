@@ -41,6 +41,8 @@ struct DeskSettings: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 Toggle("텔레그램 알림", isOn: toggle("telegram_enabled"))
+                // 기본 꺼짐. Reply Radar 병행 기간에는 꺼 두어 같은 알림이 두 번 오지 않게 한다
+                Toggle("외부 알림(크몽·숨고·미분류 카톡) 텔레그램 전송", isOn: toggle("external_notify_enabled"))
                 HStack {
                     Text("봇 토큰")
                         .font(.system(size: 12))
@@ -141,7 +143,7 @@ struct DeskSettings: View {
         .task {
             do {
                 let settings = try JSONDecoder().decode([String: String].self, from: await inbox.request("/api/settings"))
-                let allowed = ["send_enabled", "worker_enabled", "poll_interval_sec", "telegram_enabled", "telegram_bot_token", "telegram_chat_id", "app_url"]
+                let allowed = ["send_enabled", "worker_enabled", "poll_interval_sec", "telegram_enabled", "telegram_bot_token", "telegram_chat_id", "app_url", "external_notify_enabled"]
                 values = settings.filter { allowed.contains($0.key) }
                 ready = true
             } catch {

@@ -4,6 +4,7 @@ enum RoomCategoryFilter: String, CaseIterable {
     case all = "전체"
     case client = "고객"
     case casual = "잡담"
+    case external = "외부"   // 크몽·숨고 알림 묶음 (관리자만. 필터 줄 자체가 관리자 전용)
 }
 
 struct RoomListView: View {
@@ -20,8 +21,16 @@ struct RoomListView: View {
     @State private var initializedFilter = false
     @State private var deleteTarget: Room?
 
+    private var filteredExternal: [ExternalThread] {
+        inbox.externalThreads.filter { thread in
+            query.isEmpty || thread.safeTitle.localizedCaseInsensitiveContains(query) ||
+                thread.preview.localizedCaseInsensitiveContains(query)
+        }
+    }
+
     private var filteredRooms: [Room] {
-        inbox.rooms.filter { room in
+        if catFilter == .external { return [] }
+        return inbox.rooms.filter { room in
             if catFilter == .client && room.category != "client" { return false }
             if catFilter == .casual && room.category != "casual" { return false }
             if !query.isEmpty && !room.safeName.localizedCaseInsensitiveContains(query) &&
@@ -35,11 +44,16 @@ struct RoomListView: View {
     }
 
     var body: some View {
-        if collapsed {
-            collapsedStrip
-        } else {
-            expandedList
+        Group {
+            if collapsed {
+                collapsedStrip
+            } else {
+                expandedList
+            }
         }
+        // 외부 필터 여부는 접힘과 무관하게 늘 붙어 있는 이 자리에서 InboxStore 에 알린다
+        .onAppear { inbox.setExternalFilter(catFilter == .external) }
+        .onChange(of: catFilter) { filter in inbox.setExternalFilter(filter == .external) }
     }
 
     // 목록 상단 도구 버튼: 새 대화 · 화면 전환 · 새로고침 · 설정 · 접기
@@ -77,6 +91,7 @@ struct RoomListView: View {
                 Task {
                     await inbox.refresh()
                     await inbox.read(inbox.selected)
+                    if catFilter == .external { await inbox.loadExternal() }
                     refreshing = false
                 }
             }
@@ -119,6 +134,17 @@ struct RoomListView: View {
 
             ScrollView {
                 LazyVStack(spacing: 4) {
+                    if catFilter == .external {
+                        ForEach(filteredExternal) { thread in
+                            Button { inbox.selectExternal(thread.id) } label: {
+                                externalAvatar(thread)
+                                    .padding(5)
+                                    .background(inbox.selectedExternal == thread.id ? CraftTheme.surfaceActive : .clear, in: RoundedRectangle(cornerRadius: 8))
+                            }
+                            .buttonStyle(.plain)
+                            .help("\(thread.channelLabel) · \(thread.safeTitle)")
+                        }
+                    }
                     ForEach(filteredRooms) { room in
                         Button { inbox.selectRoom(room.id) } label: {
                             roomAvatar(room)
@@ -158,6 +184,16 @@ struct RoomListView: View {
             .frame(width: 34, height: 34)
             .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
             .help(room.stageEnum.title)
+    }
+
+    // 외부 묶음 아이콘: 채널 글자 원형 + 채널 색
+    private func externalAvatar(_ thread: ExternalThread) -> some View {
+        Image(systemName: thread.channelSymbol)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundColor(thread.channelColor)
+            .frame(width: 34, height: 34)
+            .background(thread.channelColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
+            .help(thread.channelLabel)
     }
 
     private var expandedList: some View {
@@ -211,7 +247,8 @@ struct RoomListView: View {
                 .background(CraftTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(CraftTheme.border, lineWidth: 1))
 
-                // Stage & Unread Filter
+                // Stage & Unread Filter (외부 묶음에는 단계·안 읽음이 없어 외부 보기에서는 숨김)
+                if catFilter != .external {
                 HStack(spacing: 6) {
                     Menu {
                         Button("전체 단계") { stageFilter = nil }
@@ -241,6 +278,7 @@ struct RoomListView: View {
                     }
                     .buttonStyle(CraftChipButtonStyle(selected: unreadOnly))
                 }
+                }
             }
             .padding(12)
 
@@ -249,7 +287,18 @@ struct RoomListView: View {
             // Room List
             ScrollView {
                 LazyVStack(spacing: 2) {
-                    if filteredRooms.isEmpty {
+                    if catFilter == .external {
+                        if filteredExternal.isEmpty {
+                            Text("열린 외부 알림이 없습니다")
+                                .font(.system(size: 12))
+                                .foregroundColor(CraftTheme.textMuted)
+                                .padding(.vertical, 32)
+                        } else {
+                            ForEach(filteredExternal) { thread in
+                                externalRow(thread)
+                            }
+                        }
+                    } else if filteredRooms.isEmpty {
                         Text("일치하는 대화가 없습니다")
                             .font(.system(size: 12))
                             .foregroundColor(CraftTheme.textMuted)
@@ -273,6 +322,23 @@ struct RoomListView: View {
         .onChange(of: inbox.admin) { isAdmin in
             if !isAdmin { catFilter = .all }
         }
+        .onChange(of: catFilter) { filter in
+            // 외부 보기를 떠나면 외부 선택을 풀어 카톡 방 선택이 다시 잡히게 한다
+            // (완료 처리로 외부 선택이 이미 비어 카톡 방도 비어 있으면 같이 다시 고른다)
+            if filter != .external && (inbox.selectedExternal != nil || inbox.selected == nil) {
+                inbox.selectedExternal = nil
+                inbox.externalDetail = nil
+                if let first = filteredRooms.first { inbox.selectRoom(first.id) }
+            }
+        }
+        .task(id: catFilter) {
+            // 외부 보기일 때만 /api/external 을 15초마다 읽는다 (관리자만 — loadExternal 안에서도 확인)
+            guard catFilter == .external, inbox.admin else { return }
+            while !Task.isCancelled {
+                await inbox.loadExternal()
+                do { try await Task.sleep(nanoseconds: 15_000_000_000) } catch { return }
+            }
+        }
         .alert("수동 대화를 삭제할까요?", isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } })) {
             Button("취소", role: .cancel) { deleteTarget = nil }
             Button("삭제", role: .destructive) {
@@ -284,6 +350,66 @@ struct RoomListView: View {
         } message: {
             Text("\(deleteTarget?.safeName ?? "") 대화와 메시지가 삭제됩니다.")
         }
+    }
+
+    // 외부 묶음 행: 채널 아이콘 · 제목 · 마지막 메시지 · 시간. 고르면 selectExternal (카톡 작성창 안 뜸)
+    @ViewBuilder
+    private func externalRow(_ thread: ExternalThread) -> some View {
+        let isSelected = inbox.selectedExternal == thread.id
+
+        Button {
+            inbox.selectExternal(thread.id)
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                externalAvatar(thread)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text(thread.safeTitle)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundColor(CraftTheme.textPrimary)
+                            .lineLimit(1)
+
+                        Text(thread.channelLabel)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundColor(thread.channelColor)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(thread.channelColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+
+                        if !thread.actionable {
+                            Text("공지")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(CraftTheme.textSecondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(CraftTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 4))
+                        }
+
+                        Spacer(minLength: 4)
+
+                        Text(thread.relativeTime)
+                            .font(.system(size: 10.5))
+                            .foregroundColor(CraftTheme.textMuted)
+                    }
+
+                    Text(thread.preview.isEmpty ? "메시지 미리보기 없음" : thread.preview)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(CraftTheme.textSecondary)
+                        .lineLimit(1)
+
+                    Text("메시지 \(thread.messageCount)건")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(CraftTheme.textMuted)
+                        .padding(.top, 1)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 8)
+            .background(isSelected ? CraftTheme.surfaceActive : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder

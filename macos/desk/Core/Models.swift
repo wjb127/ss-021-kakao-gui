@@ -131,6 +131,90 @@ struct Room: Decodable, Identifiable, Equatable {
     }
 }
 
+// 외부 알림 묶음 (크몽·숨고). /api/external 응답과 키가 같아야 한다 (lib/types.ts ExternalThread)
+struct ExternalThread: Decodable, Identifiable, Equatable {
+    let id: Int
+    let threadKey: String
+    let channel: String
+    let chatId: String?
+    let title: String
+    let actionable: Bool
+    let status: String
+    let firstAt: String
+    let lastAt: String
+    let doneAt: String?
+    let notified: Bool
+    let messageCount: Int
+    let preview: String
+
+    var channelLabel: String {
+        switch channel {
+        case "kmong": return "크몽"
+        case "soomgo": return "숨고"
+        default: return channel
+        }
+    }
+
+    // 채널 아이콘 (SF Symbols 글자 원형)
+    var channelSymbol: String {
+        switch channel {
+        case "kmong": return "k.circle.fill"
+        case "soomgo": return "s.circle.fill"
+        default: return "bell.fill"
+        }
+    }
+
+    var channelColor: Color {
+        switch channel {
+        case "kmong": return Color(hex: 0xD97706)
+        case "soomgo": return Color(hex: 0x0D9488)
+        default: return CraftTheme.textSecondary
+        }
+    }
+
+    var safeTitle: String {
+        title.isEmpty ? channelLabel : title
+    }
+
+    var relativeTime: String {
+        guard let date = DateParsing.parseISO(lastAt) else { return String(lastAt.prefix(10)) }
+        let cal = Calendar.current
+        if cal.isDateInToday(date) {
+            return DateParsing.timeFormatter.string(from: date)
+        }
+        if cal.isDateInYesterday(date) {
+            return "어제"
+        }
+        return DateParsing.shortDateFormatter.string(from: date)
+    }
+}
+
+struct ExternalThreadList: Decodable {
+    let threads: [ExternalThread]
+}
+
+// 외부 묶음 안의 받은 메시지 (GET /api/external?id= 의 messages, lib/types.ts ExternalMessage)
+struct ExternalMessage: Decodable, Identifiable, Equatable {
+    let id: Int
+    let threadId: Int
+    let recId: Int
+    let body: String
+    let at: String
+
+    var displayDateTime: String {
+        guard let date = DateParsing.parseISO(at) else { return String(at.prefix(16)) }
+        if Calendar.current.isDateInToday(date) {
+            return DateParsing.timeFormatter.string(from: date)
+        }
+        return DateParsing.shortDateFormatter.string(from: date) + " " + DateParsing.timeFormatter.string(from: date)
+    }
+}
+
+struct ExternalThreadDetail: Decodable {
+    let thread: ExternalThread
+    let messages: [ExternalMessage]
+}
+
 struct Entry: Decodable, Identifiable, Equatable {
     let id: String
     let chat_id: String?

@@ -1,0 +1,99 @@
+import { withTeamApi } from "@/lib/team-auth";
+export const GET = withTeamApi(handleGET, "admin");
+export const POST = withTeamApi(handlePOST, "admin");
+// 외부 알림 묶음(크몽·숨고) 조회·완료 처리. 관리자 전용 — 비관리자는 withTeamApi 가 403
+import { NextResponse } from "next/server";
+import type { NextRequest } from "next/server";
+import {
+  getExternalThread,
+  listExternalMessages,
+  listExternalThreads,
+  setExternalThreadStatus,
+} from "@/lib/store";
+import type { ExternalChannel, ExternalThreadStatus } from "@/lib/types";
+
+export const dynamic = "force-dynamic";
+
+// Desk 외부 화면은 크몽·숨고만 보여 준다 (카톡 묶음은 기존 대화 목록이 맡음)
+const CHANNELS: ExternalChannel[] = ["kmong", "soomgo"];
+
+function parseId(value: unknown): number | null {
+  const n =
+    typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+  return typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+/**
+ * GET /api/external            → { threads }  (기본: 열린 묶음, ?status=open|done|all)
+ * GET /api/external?id=<묶음>  → { thread, messages }
+ */
+async function handleGET(req: NextRequest) {
+  const params = req.nextUrl.searchParams;
+  if (params.has("id")) {
+    const id = parseId(params.get("id"));
+    if (id === null)
+      return NextResponse.json(
+        { error: "묶음 번호를 확인해 주세요." },
+        { status: 400 },
+      );
+    const thread = getExternalThread(id);
+    if (!thread || !CHANNELS.includes(thread.channel)) {
+      return NextResponse.json(
+        { error: "묶음을 찾지 못했어요." },
+        { status: 404 },
+      );
+    }
+    return NextResponse.json({ thread, messages: listExternalMessages(id) });
+  }
+
+  const statusParam = params.get("status") ?? "open";
+  if (!["open", "done", "all"].includes(statusParam)) {
+    return NextResponse.json(
+      { error: "상태 값을 확인해 주세요." },
+      { status: 400 },
+    );
+  }
+  const limit = parseId(params.get("limit")) ?? 200;
+  const threads = listExternalThreads({
+    status:
+      statusParam === "all" ? undefined : (statusParam as ExternalThreadStatus),
+    channels: CHANNELS,
+    limit,
+  });
+  return NextResponse.json({ threads });
+}
+
+/** POST /api/external { id, status?: "done" | "open" } — 기본은 완료 처리 */
+async function handlePOST(req: NextRequest) {
+  let body: { id?: unknown; status?: unknown };
+  try {
+    body = (await req.json()) as { id?: unknown; status?: unknown };
+  } catch {
+    return NextResponse.json(
+      { error: "요청 형식을 확인해 주세요." },
+      { status: 400 },
+    );
+  }
+  const id = parseId(body.id);
+  if (id === null)
+    return NextResponse.json(
+      { error: "묶음 번호를 확인해 주세요." },
+      { status: 400 },
+    );
+  const status = body.status ?? "done";
+  if (status !== "done" && status !== "open") {
+    return NextResponse.json(
+      { error: "상태 값을 확인해 주세요." },
+      { status: 400 },
+    );
+  }
+  const thread = getExternalThread(id);
+  if (!thread || !CHANNELS.includes(thread.channel)) {
+    return NextResponse.json(
+      { error: "묶음을 찾지 못했어요." },
+      { status: 404 },
+    );
+  }
+  setExternalThreadStatus(id, status);
+  return NextResponse.json({ ok: true, thread: getExternalThread(id) });
+}

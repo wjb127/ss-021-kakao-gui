@@ -287,7 +287,11 @@ struct MainWindowView: View {
                     )
 
                     Group {
-                        if let room = selectedRoom {
+                        // 외부 묶음(크몽·숨고)을 고르면 전용 화면. ChatPaneView·작성창을 쓰지 않는다
+                        if let externalId = inbox.selectedExternal {
+                            ExternalThreadView(inbox: inbox, threadId: externalId)
+                                .id(externalId)
+                        } else if let room = selectedRoom {
                             ChatPaneView(
                                 inbox: inbox,
                                 room: room,

@@ -62,7 +62,8 @@ struct ChatPaneView: View {
                 bubbleFeed
             }
 
-            if inbox.admin && !room.id.hasPrefix("manual_") {
+            // 외부 묶음(크몽·숨고)을 고른 동안에는 카톡 작성창을 띄우지 않는다 (MainWindowView 분기에 더한 이중 차단)
+            if inbox.admin && !room.id.hasPrefix("manual_") && inbox.selectedExternal == nil {
                 DeskComposerBar(inbox: inbox, room: room)
                     .id(room.id)
             }

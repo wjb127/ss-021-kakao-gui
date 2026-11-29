@@ -2,13 +2,38 @@
 // instrumentation.ts에서 시작됨
 
 import { listChats, listMessages } from "./kakaocli";
-import { getLastSeen, setLastSeen, upsertMessages, getSetting, getCategories } from "./store";
+import {
+  getLastSeen,
+  setLastSeen,
+  upsertMessages,
+  getSetting,
+  getCategories,
+  pruneDoneExternalThreads,
+} from "./store";
 import { sendPush } from "./telegram";
 import { extractRequestsForChat, isExtractEnabled } from "./request-extractor";
+import { importExternalEvents } from "./external-import";
 
 const DEFAULT_POLL_SEC = 30;
 const MIN_POLL_SEC = 30;
 const MAX_POLL_SEC = 600;
+
+// 완료한 외부 알림 묶음 보관 기간과 정리 주기
+const EXTERNAL_RETENTION_DAYS = 30;
+const EXTERNAL_PRUNE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+let lastExternalPruneAt = 0;
+
+/** 완료 후 30일 지난 외부 알림 묶음 삭제. 워커 ON/OFF 와 무관하게 하루 1회 */
+function pruneExternalIfDue(now = Date.now()): void {
+  if (now - lastExternalPruneAt < EXTERNAL_PRUNE_INTERVAL_MS) return;
+  lastExternalPruneAt = now;
+  try {
+    const removed = pruneDoneExternalThreads(EXTERNAL_RETENTION_DAYS, new Date(now));
+    if (removed > 0) console.log(`[worker] 완료 후 ${EXTERNAL_RETENTION_DAYS}일 지난 외부 알림 묶음 ${removed}건 삭제`);
+  } catch (e) {
+    console.error("[worker] 외부 알림 정리 에러:", e);
+  }
+}
 
 function getPollIntervalMs(): number {
   const raw = getSetting("poll_interval_sec");
@@ -56,6 +81,20 @@ async function tick(state: { running: boolean }): Promise<void> {
   state.running = true;
 
   try {
+    pruneExternalIfDue();
+
+    // 수집기 DB → external_* 가져오기. 워커 ON/OFF 와 무관 (알림은 external_notify_enabled 로 따로 켬)
+    try {
+      const r = await importExternalEvents(new Date(), { pollIntervalMs: getPollIntervalMs() });
+      if (r.imported > 0 || r.pushed > 0) {
+        console.log(
+          `[worker] 외부 알림 가져옴 ${r.imported}건 (새 묶음 ${r.created}, 알림 ${r.pushed}, 버림 ${r.dropped})`,
+        );
+      }
+    } catch (e) {
+      console.error("[worker] 외부 알림 가져오기 에러:", e);
+    }
+
     const enabled = getSetting("worker_enabled");
     if (enabled !== "1") return; // 워커 OFF
 
@@ -120,6 +159,7 @@ async function tick(state: { running: boolean }): Promise<void> {
       if (newOnes.length === 0) continue;
 
       // 고객 카테고리만 푸시 (그 외는 baseline만 갱신, 알림 스킵)
+      // 미분류 카톡방 알림은 수집기 경로(external-import)가 맡는다 — 카톡 알림이 꺼진(무음) 방은 오지 않는다
       if (category !== "client") continue;
 
       // 푸시: 마지막 메시지 1개만 (대량 알림 방지)

@@ -123,3 +123,39 @@ export interface CategoriesFile {
 export interface TodosFile {
   [chatId: string]: Analysis;
 }
+
+// ─── 외부 알림 (macOS 알림 DB 수집기 → 크몽·숨고·카톡) ──────────────────────
+
+export type ExternalChannel = "kmong" | "soomgo" | "kakao";
+
+export type ExternalThreadStatus = "open" | "done";
+
+/** 같은 대화로 보이는 외부 알림 묶음. 시각은 모두 ISO 문자열(UTC) */
+export interface ExternalThread {
+  id: number;
+  /** 묶음 키. 카톡은 `kakao:<chatId>`, 크몽·숨고는 채널 이름 */
+  threadKey: string;
+  channel: ExternalChannel;
+  /** 카톡 방 번호. 크몽·숨고는 대화 식별자가 없어 null */
+  chatId: string | null;
+  title: string;
+  /** 레이더 wants_draft 와 같은 판정. 광고·공지성 알림은 false */
+  actionable: boolean;
+  status: ExternalThreadStatus;
+  firstAt: string;
+  lastAt: string;
+  doneAt: string | null;
+  notified: boolean;
+  messageCount: number;
+  /** 마지막 메시지 본문 (목록 표시용) */
+  preview: string;
+}
+
+export interface ExternalMessage {
+  id: number;
+  threadId: number;
+  /** macOS 알림 DB 의 rec_id */
+  recId: number;
+  body: string;
+  at: string;
+}

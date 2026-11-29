@@ -20,6 +20,8 @@ const KEYS = [
   "poll_interval_sec",
   "extract_enabled",
   "extract_daily_max",
+  // 외부 알림(크몽·숨고·미분류 카톡) 텔레그램 전송. 기본 꺼짐 — 레이더 병행 기간 중복 알림 방지
+  "external_notify_enabled",
 ] as const;
 
 async function handleGET(_req: NextRequest, user: TeamUser) {
