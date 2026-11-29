@@ -118,6 +118,53 @@ struct MainWindowView: View {
     // MARK: - Unified macOS Titlebar
 
     private var unifiedTitlebar: some View {
+        VStack(spacing: 0) {
+            titlebarTopRow
+            // 인박스·보드·오늘 할 일 탭은 헤더 아래 한 줄로 분리
+            HStack {
+                workspaceTabs
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+        }
+        .background(CraftTheme.titlebarBg)
+    }
+
+    private var workspaceTabs: some View {
+        HStack(spacing: 2) {
+            ForEach(WorkspaceTab.allCases, id: \.self) { tab in
+                Button {
+                    inbox.activeTab = tab
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(tab.rawValue)
+                        if tab == .inbox && totalClientUnread > 0 {
+                            Text(String(totalClientUnread))
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(CraftTheme.accent)
+                                .padding(.horizontal, 5)
+                                .background(CraftTheme.accentSoft, in: Capsule())
+                        }
+                    }
+                    .font(.system(size: 12, weight: inbox.activeTab == tab ? .semibold : .medium))
+                    .foregroundColor(inbox.activeTab == tab ? CraftTheme.textPrimary : CraftTheme.textSecondary)
+                    .padding(.horizontal, 11)
+                    .frame(height: 26)
+                    .background(
+                        inbox.activeTab == tab ? CraftTheme.surfaceElevated : .clear,
+                        in: RoundedRectangle(cornerRadius: 6)
+                    )
+                    .shadow(color: inbox.activeTab == tab ? Color.black.opacity(0.05) : .clear, radius: 1, y: 1)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(CraftTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var titlebarTopRow: some View {
         HStack(spacing: 12) {
             HStack(spacing: 7) {
                 DeskMarkImage(size: 22, cornerRadius: 5)
@@ -125,37 +172,6 @@ struct MainWindowView: View {
                     .font(.system(size: 13.5, weight: .bold))
                     .foregroundColor(CraftTheme.textPrimary)
             }
-
-            HStack(spacing: 2) {
-                ForEach(WorkspaceTab.allCases, id: \.self) { tab in
-                    Button {
-                        inbox.activeTab = tab
-                    } label: {
-                        HStack(spacing: 5) {
-                            Text(tab.rawValue)
-                            if tab == .inbox && totalClientUnread > 0 {
-                                Text(String(totalClientUnread))
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundColor(CraftTheme.accent)
-                                    .padding(.horizontal, 5)
-                                    .background(CraftTheme.accentSoft, in: Capsule())
-                            }
-                        }
-                        .font(.system(size: 12, weight: inbox.activeTab == tab ? .semibold : .medium))
-                        .foregroundColor(inbox.activeTab == tab ? CraftTheme.textPrimary : CraftTheme.textSecondary)
-                        .padding(.horizontal, 11)
-                        .frame(height: 26)
-                        .background(
-                            inbox.activeTab == tab ? CraftTheme.surfaceElevated : .clear,
-                            in: RoundedRectangle(cornerRadius: 6)
-                        )
-                        .shadow(color: inbox.activeTab == tab ? Color.black.opacity(0.05) : .clear, radius: 1, y: 1)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(3)
-            .background(CraftTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 8))
 
             Spacer()
 
@@ -248,7 +264,6 @@ struct MainWindowView: View {
         }
         .padding(.horizontal, 16)
         .frame(height: 48)
-        .background(CraftTheme.titlebarBg)
     }
 
     // MARK: - Main Workspace
