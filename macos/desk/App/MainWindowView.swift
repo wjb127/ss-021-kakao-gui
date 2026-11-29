@@ -121,10 +121,15 @@ struct MainWindowView: View {
     private var unifiedTitlebar: some View {
         VStack(spacing: 0) {
             titlebarTopRow
-            // 인박스·보드·오늘 할 일 탭은 헤더 아래 한 줄로 분리
+            // 인박스·보드·오늘 할 일 탭과 목록 도구 버튼을 헤더 아래 한 줄로
             HStack {
                 workspaceTabs
                 Spacer()
+                RoomListToolbar(
+                    inbox: inbox,
+                    onNewChat: { newChatOpen = true },
+                    onOpenSettings: { settingsOpen = true }
+                )
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 8)

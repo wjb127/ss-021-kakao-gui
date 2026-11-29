@@ -13,7 +13,6 @@ struct RoomListView: View {
     var onOpenSettings: () -> Void = {}
     @ObservedObject private var stageColors = StageColors.shared
     @AppStorage("desk.sidebarCollapsed") private var collapsed = false
-    @State private var refreshing = false
     @State private var catFilter: RoomCategoryFilter = .client
     @State private var query = ""
     @State private var stageFilter: Stage?
@@ -54,66 +53,6 @@ struct RoomListView: View {
         // 외부 필터 여부는 접힘과 무관하게 늘 붙어 있는 이 자리에서 InboxStore 에 알린다
         .onAppear { inbox.setExternalFilter(catFilter == .external) }
         .onChange(of: catFilter) { filter in inbox.setExternalFilter(filter == .external) }
-    }
-
-    // 목록 상단 도구 버튼: 새 대화 · 화면 전환 · 새로고침 · 설정 · 접기
-    private var toolbarRow: some View {
-        HStack(spacing: 2) {
-            Spacer()
-            if inbox.admin {
-                toolButton("plus", help: "새 대화 추가") { onNewChat() }
-            }
-            Menu {
-                ForEach(WorkspaceTab.allCases, id: \.self) { tab in
-                    Button {
-                        inbox.activeTab = tab
-                    } label: {
-                        if inbox.activeTab == tab {
-                            Label(tab.rawValue, systemImage: "checkmark")
-                        } else {
-                            Text(tab.rawValue)
-                        }
-                    }
-                }
-            } label: {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(CraftTheme.textSecondary)
-                    .frame(width: 24, height: 24)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("화면 전환")
-            toolButton("arrow.triangle.2.circlepath", help: "채팅 목록 새로고침", spinning: refreshing) {
-                guard !refreshing else { return }
-                refreshing = true
-                Task {
-                    await inbox.refresh()
-                    await inbox.read(inbox.selected)
-                    if catFilter == .external { await inbox.loadExternal() }
-                    refreshing = false
-                }
-            }
-            if inbox.admin {
-                toolButton("gearshape", help: "설정") { onOpenSettings() }
-            }
-            toolButton("chevron.left", help: "목록 접기") { collapsed = true }
-        }
-    }
-
-    private func toolButton(_ symbol: String, help: String, spinning: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundColor(spinning ? CraftTheme.accent : CraftTheme.textSecondary)
-                .rotationEffect(.degrees(spinning ? 360 : 0))
-                .animation(spinning ? .linear(duration: 0.9).repeatForever(autoreverses: false) : .default, value: spinning)
-                .frame(width: 24, height: 24)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(help)
     }
 
     // 접힌 상태: 펼치기 버튼 + 단계 색 아이콘 목록
@@ -200,7 +139,6 @@ struct RoomListView: View {
         VStack(spacing: 0) {
             // Sidebar Header
             VStack(spacing: 8) {
-                toolbarRow
                 if inbox.admin {
                     HStack(spacing: 2) {
                         ForEach(RoomCategoryFilter.allCases, id: \.self) { tab in
@@ -419,57 +357,49 @@ struct RoomListView: View {
         Button {
             inbox.selectRoom(room.id)
         } label: {
-            HStack(alignment: .top, spacing: 10) {
-                roomAvatar(room)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        Text(room.safeName)
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundColor(CraftTheme.textPrimary)
-                            .lineLimit(1)
-
-                        if let catLabel = room.categoryLabel {
-                            Text(catLabel)
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundColor(room.category == "client" ? CraftTheme.badgeBlueText : (room.category == "casual" ? CraftTheme.badgeGreenText : CraftTheme.textSecondary))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(
-                                    room.category == "client" ? CraftTheme.badgeBlueBg : (room.category == "casual" ? CraftTheme.badgeGreenBg : CraftTheme.surfaceMuted),
-                                    in: RoundedRectangle(cornerRadius: 4)
-                                )
-                        }
-
-                        Spacer(minLength: 4)
-
-                        Text(room.relativeTime)
-                            .font(.system(size: 10.5))
-                            .foregroundColor(CraftTheme.textMuted)
+            // 단순 2줄: [분류 배지 · 이름 · 안 읽은 수] / [인원 · 시간]
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    if let catLabel = room.categoryLabel {
+                        Text(catLabel)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                room.category == "client" ? CraftTheme.badgeBlueText : (room.category == "casual" ? CraftTheme.badgeGreenText : CraftTheme.textMuted),
+                                in: RoundedRectangle(cornerRadius: 4)
+                            )
                     }
 
-                    Text(room.last_message_preview ?? "최근 메시지 미리보기 없음")
-                        .font(.system(size: 11.5))
-                        .foregroundColor(CraftTheme.textSecondary)
+                    Text(room.safeName)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(CraftTheme.textPrimary)
                         .lineLimit(1)
 
-                    HStack {
-                        Text("\(room.stageEnum.title) · \(room.member_count)명")
-                            .font(.system(size: 10.5))
-                            .foregroundColor(CraftTheme.textMuted)
-                        Spacer()
-                        if room.unread_count > 0 {
-                            Text(room.unread_count > 99 ? "99+" : String(room.unread_count))
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 5)
-                                .frame(minWidth: 17, minHeight: 17)
-                                .fixedSize()
-                                .background(CraftTheme.badgeRed, in: Capsule())
-                        }
+                    Spacer(minLength: 4)
+
+                    if room.unread_count > 0 {
+                        Text(room.unread_count > 99 ? "99+" : String(room.unread_count))
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 5)
+                            .frame(minWidth: 18, minHeight: 18)
+                            .fixedSize()
+                            .background(CraftTheme.badgeRed, in: Capsule())
                     }
-                    .padding(.top, 1)
                 }
+
+                HStack(spacing: 4) {
+                    Image(systemName: "person.2.fill")
+                        .font(.system(size: 9.5))
+                    Text(String(room.member_count))
+                        .font(.system(size: 11))
+                    Spacer()
+                    Text(room.relativeTime)
+                        .font(.system(size: 11))
+                }
+                .foregroundColor(CraftTheme.textMuted)
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 8)
@@ -499,5 +429,76 @@ struct RoomListView: View {
                 }
             }
         }
+    }
+}
+
+// 탭 줄 오른쪽 도구 버튼: 새 대화 · 화면 전환 · 새로고침 · 설정 · 목록 접기/펼치기
+struct RoomListToolbar: View {
+    @ObservedObject var inbox: InboxStore
+    var onNewChat: () -> Void = {}
+    var onOpenSettings: () -> Void = {}
+    @AppStorage("desk.sidebarCollapsed") private var collapsed = false
+    @State private var refreshing = false
+
+    var body: some View {
+        HStack(spacing: 2) {
+            if inbox.admin {
+                toolButton("plus", help: "새 대화 추가") { onNewChat() }
+            }
+            Menu {
+                ForEach(WorkspaceTab.allCases, id: \.self) { tab in
+                    Button {
+                        inbox.activeTab = tab
+                    } label: {
+                        if inbox.activeTab == tab {
+                            Label(tab.rawValue, systemImage: "checkmark")
+                        } else {
+                            Text(tab.rawValue)
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(CraftTheme.textSecondary)
+                    .frame(width: 24, height: 24)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("화면 전환")
+            toolButton("arrow.triangle.2.circlepath", help: "채팅 목록 새로고침", spinning: refreshing) {
+                guard !refreshing else { return }
+                refreshing = true
+                Task {
+                    await inbox.refresh()
+                    await inbox.read(inbox.selected)
+                    if inbox.externalFilterOn { await inbox.loadExternal() }
+                    refreshing = false
+                }
+            }
+            if inbox.admin {
+                toolButton("gearshape", help: "설정") { onOpenSettings() }
+            }
+            if inbox.activeTab == .inbox {
+                toolButton(collapsed ? "chevron.right" : "chevron.left", help: collapsed ? "목록 펼치기" : "목록 접기") {
+                    collapsed.toggle()
+                }
+            }
+        }
+    }
+
+    private func toolButton(_ symbol: String, help: String, spinning: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(spinning ? CraftTheme.accent : CraftTheme.textSecondary)
+                .rotationEffect(.degrees(spinning ? 360 : 0))
+                .animation(spinning ? .linear(duration: 0.9).repeatForever(autoreverses: false) : .default, value: spinning)
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
     }
 }
