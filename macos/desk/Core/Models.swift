@@ -21,15 +21,56 @@ enum Stage: String, CaseIterable, Codable {
         }
     }
 
-    var accentColor: Color {
+    // 기본 단계 색상
+    var defaultColorHex: UInt32 {
         switch self {
-        case .new: return Color(hex: 0xDC2626)
-        case .progress: return Color(hex: 0x6366F1)
-        case .implemented: return Color(hex: 0x0EA5E9)
-        case .reviewed: return Color(hex: 0x16A34A)
-        case .payment: return Color(hex: 0xD97706)
-        case .answered: return Color(hex: 0x6B7280)
+        case .new: return 0xDC2626
+        case .progress: return 0x6366F1
+        case .implemented: return 0x0EA5E9
+        case .reviewed: return 0x16A34A
+        case .payment: return 0xD97706
+        case .answered: return 0x6B7280
         }
+    }
+
+    // 사용자가 설정에서 바꾼 색상이 있으면 그 색, 없으면 기본색
+    var accentColor: Color {
+        Color(hex: StageColors.shared.hex(for: self))
+    }
+}
+
+// 단계별 색상 설정 (이 맥에만 저장, UserDefaults)
+final class StageColors: ObservableObject {
+    static let shared = StageColors()
+    @Published private(set) var overrides: [String: UInt32] = [:]
+    private let key = "desk.stageColors"
+
+    private init() {
+        if let saved = UserDefaults.standard.dictionary(forKey: key) as? [String: Int] {
+            overrides = saved.mapValues { UInt32(truncatingIfNeeded: $0) }
+        }
+    }
+
+    func hex(for stage: Stage) -> UInt32 {
+        overrides[stage.rawValue] ?? stage.defaultColorHex
+    }
+
+    func set(_ color: Color, for stage: Stage) {
+        guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return }
+        let r = UInt32((rgb.redComponent * 255).rounded())
+        let g = UInt32((rgb.greenComponent * 255).rounded())
+        let b = UInt32((rgb.blueComponent * 255).rounded())
+        overrides[stage.rawValue] = (r << 16) | (g << 8) | b
+        persist()
+    }
+
+    func resetAll() {
+        overrides = [:]
+        persist()
+    }
+
+    private func persist() {
+        UserDefaults.standard.set(overrides.mapValues { Int($0) }, forKey: key)
     }
 }
 

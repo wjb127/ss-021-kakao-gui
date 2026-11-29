@@ -2,6 +2,7 @@ import SwiftUI
 
 struct TasksView: View {
     @ObservedObject var inbox: InboxStore
+    @ObservedObject private var stageColors = StageColors.shared
     @State private var today = ""
     @State private var tasks: [TaskAgendaItem] = []
     @State private var loading = false

@@ -8,6 +8,11 @@ enum RoomCategoryFilter: String, CaseIterable {
 
 struct RoomListView: View {
     @ObservedObject var inbox: InboxStore
+    var onNewChat: () -> Void = {}
+    var onOpenSettings: () -> Void = {}
+    @ObservedObject private var stageColors = StageColors.shared
+    @AppStorage("desk.sidebarCollapsed") private var collapsed = false
+    @State private var refreshing = false
     @State private var catFilter: RoomCategoryFilter = .client
     @State private var query = ""
     @State private var stageFilter: Stage?
@@ -30,9 +35,136 @@ struct RoomListView: View {
     }
 
     var body: some View {
+        if collapsed {
+            collapsedStrip
+        } else {
+            expandedList
+        }
+    }
+
+    // 목록 상단 도구 버튼: 새 대화 · 화면 전환 · 새로고침 · 설정 · 접기
+    private var toolbarRow: some View {
+        HStack(spacing: 2) {
+            Spacer()
+            if inbox.admin {
+                toolButton("plus", help: "새 대화 추가") { onNewChat() }
+            }
+            Menu {
+                ForEach(WorkspaceTab.allCases, id: \.self) { tab in
+                    Button {
+                        inbox.activeTab = tab
+                    } label: {
+                        if inbox.activeTab == tab {
+                            Label(tab.rawValue, systemImage: "checkmark")
+                        } else {
+                            Text(tab.rawValue)
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(CraftTheme.textSecondary)
+                    .frame(width: 24, height: 24)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("화면 전환")
+            toolButton("arrow.triangle.2.circlepath", help: "채팅 목록 새로고침", spinning: refreshing) {
+                guard !refreshing else { return }
+                refreshing = true
+                Task {
+                    await inbox.refresh()
+                    await inbox.read(inbox.selected)
+                    refreshing = false
+                }
+            }
+            if inbox.admin {
+                toolButton("gearshape", help: "설정") { onOpenSettings() }
+            }
+            toolButton("chevron.left", help: "목록 접기") { collapsed = true }
+        }
+    }
+
+    private func toolButton(_ symbol: String, help: String, spinning: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(spinning ? CraftTheme.accent : CraftTheme.textSecondary)
+                .rotationEffect(.degrees(spinning ? 360 : 0))
+                .animation(spinning ? .linear(duration: 0.9).repeatForever(autoreverses: false) : .default, value: spinning)
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    // 접힌 상태: 펼치기 버튼 + 단계 색 아이콘 목록
+    private var collapsedStrip: some View {
+        VStack(spacing: 0) {
+            Button { collapsed = false } label: {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(CraftTheme.textSecondary)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("목록 펼치기")
+
+            Divider().overlay(CraftTheme.border)
+
+            ScrollView {
+                LazyVStack(spacing: 4) {
+                    ForEach(filteredRooms) { room in
+                        Button { inbox.selectRoom(room.id) } label: {
+                            roomAvatar(room)
+                                .overlay(alignment: .topTrailing) {
+                                    if room.unread_count > 0 {
+                                        Text(room.unread_count > 9 ? "9+" : String(room.unread_count))
+                                            .font(.system(size: 8.5, weight: .bold))
+                                            .foregroundColor(.white)
+                                            .frame(minWidth: 14, minHeight: 14)
+                                            .background(CraftTheme.badgeRed, in: Capsule())
+                                            .offset(x: 4, y: -4)
+                                    }
+                                }
+                                .padding(5)
+                                .background(inbox.selected == room.id ? CraftTheme.surfaceActive : .clear, in: RoundedRectangle(cornerRadius: 8))
+                        }
+                        .buttonStyle(.plain)
+                        .help(room.safeName)
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .background(CraftTheme.sidebarBg)
+    }
+
+    // 대화방 아이콘: 1:1은 사람, 단톡은 여러 사람, 수동 대화는 말풍선. 색은 진행 단계 색
+    private func roomAvatar(_ room: Room) -> some View {
+        let color = room.stageEnum.accentColor
+        let symbol: String = room.id.hasPrefix("manual_")
+            ? "bubble.left.fill"
+            : (room.member_count > 2 ? "person.2.fill" : "person.fill")
+        return Image(systemName: symbol)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundColor(color)
+            .frame(width: 34, height: 34)
+            .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
+            .help(room.stageEnum.title)
+    }
+
+    private var expandedList: some View {
         VStack(spacing: 0) {
             // Sidebar Header
             VStack(spacing: 8) {
+                toolbarRow
                 if inbox.admin {
                     HStack(spacing: 2) {
                         ForEach(RoomCategoryFilter.allCases, id: \.self) { tab in
@@ -157,25 +289,12 @@ struct RoomListView: View {
     @ViewBuilder
     private func roomRow(_ room: Room) -> some View {
         let isSelected = inbox.selected == room.id
-        let tone = CraftTheme.avatarTone(for: room.id)
 
         Button {
             inbox.selectRoom(room.id)
         } label: {
             HStack(alignment: .top, spacing: 10) {
-                ZStack(alignment: .bottomTrailing) {
-                    Text(room.avatarLetter)
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundColor(tone.fg)
-                        .frame(width: 34, height: 34)
-                        .background(tone.bg, in: RoundedRectangle(cornerRadius: 9))
-
-                    Circle()
-                        .fill(room.stageEnum.accentColor)
-                        .frame(width: 10, height: 10)
-                        .overlay(Circle().stroke(CraftTheme.sidebarBg, lineWidth: 2))
-                        .offset(x: 2, y: 2)
-                }
+                roomAvatar(room)
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {

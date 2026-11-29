@@ -6,6 +6,7 @@ struct DeskSettings: View {
     @State private var values: [String: String] = [:]
     @State private var ready = false
     @State private var note = ""
+    @ObservedObject private var stageColors = StageColors.shared
 
     private func field(_ key: String) -> Binding<String> {
         Binding(get: { values[key] ?? "" }, set: { values[key] = $0 })
@@ -85,6 +86,29 @@ struct DeskSettings: View {
                     .buttonStyle(CraftSecondaryButtonStyle(compact: true))
                 }
                 .disabled(!ready)
+            }
+            .craftCard()
+
+            // 단계별 색상 (바로 적용, 이 맥에만 저장)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("단계별 색상")
+                        .font(.system(size: 12, weight: .semibold))
+                    Spacer()
+                    Button("기본 색상으로") { stageColors.resetAll() }
+                        .buttonStyle(CraftSecondaryButtonStyle(compact: true))
+                }
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
+                    ForEach(Stage.allCases, id: \.self) { stage in
+                        ColorPicker(selection: Binding(
+                            get: { Color(hex: stageColors.hex(for: stage)) },
+                            set: { stageColors.set($0, for: stage) }
+                        ), supportsOpacity: false) {
+                            Text(stage.title)
+                                .font(.system(size: 12))
+                        }
+                    }
+                }
             }
             .craftCard()
 

@@ -9,6 +9,7 @@ struct MainWindowView: View {
     @State private var password = ""
 
     @State private var settingsOpen = false
+    @AppStorage("desk.sidebarCollapsed") private var sidebarCollapsed = false
     @State private var restoreOpen = false
     @State private var newChatOpen = false
     @State private var newRoomName = ""
@@ -274,8 +275,16 @@ struct MainWindowView: View {
             switch inbox.activeTab {
             case .inbox:
                 HSplitView {
-                    RoomListView(inbox: inbox)
-                        .frame(minWidth: 245, idealWidth: 274, maxWidth: 340)
+                    RoomListView(
+                        inbox: inbox,
+                        onNewChat: { newChatOpen = true },
+                        onOpenSettings: { settingsOpen = true }
+                    )
+                    .frame(
+                        minWidth: sidebarCollapsed ? 52 : 245,
+                        idealWidth: sidebarCollapsed ? 52 : 274,
+                        maxWidth: sidebarCollapsed ? 52 : 340
+                    )
 
                     Group {
                         if let room = selectedRoom {

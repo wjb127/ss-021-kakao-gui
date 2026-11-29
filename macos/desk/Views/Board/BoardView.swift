@@ -2,6 +2,7 @@ import SwiftUI
 
 struct BoardView: View {
     @ObservedObject var inbox: InboxStore
+    @ObservedObject private var stageColors = StageColors.shared
 
     private var clientRooms: [Room] {
         inbox.rooms
