@@ -60,14 +60,25 @@ export function MemoCard({
   const [memo, setMemo] = useState("");
   const [memoOpen, setMemoOpen] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [loadedChatId, setLoadedChatId] = useState<string | null>(null);
+  const [memoError, setMemoError] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    fetch(`/api/memo?chatId=${encodeURIComponent(chat.id)}`)
-      .then((r) => r.json())
-      .then((d: { content: string }) => setMemo(d.content ?? ""))
-      .catch(() => {});
-  }, [chat.id]);
+    if (!memoOpen || loadedChatId === chat.id) return;
+    const controller = new AbortController();
+    let cancelled = false;
+    fetch(`/api/memo?chatId=${encodeURIComponent(chat.id)}`, { signal: controller.signal })
+      .then((r) => { if (!r.ok) throw new Error("memo"); return r.json(); })
+      .then((d: { content: string }) => {
+        if (cancelled) return;
+        setMemo(d.content ?? "");
+        setLoadedChatId(chat.id);
+        setMemoError(false);
+      })
+      .catch(() => { if (!cancelled) setMemoError(true); });
+    return () => { cancelled = true; controller.abort(); };
+  }, [chat.id, memoOpen, loadedChatId]);
 
   function handleChange(val: string) {
     setMemo(val);
@@ -133,8 +144,9 @@ export function MemoCard({
       {controls && <div className="flex items-center justify-between gap-2 px-2 pb-1">{controls}</div>}
       {/* 접힌 상태에서는 메모 영역의 여백도 숨긴다. */}
       <div className={memoOpen ? "flex-1 flex flex-col p-2 min-h-0" : "hidden"}>
+        {loadedChatId !== chat.id && <span role="status" className="text-xs text-[#6B7280]">{memoError ? "메모를 불러오지 못했어요. 접었다 다시 펼쳐 주세요." : "메모 불러오는 중…"}</span>}
         {saved && <span className="text-[9px] text-green-500 mb-1">저장됨</span>}
-        <textarea id={`board-memo-${chat.id}`} aria-label={`${name} 메모`} hidden={!memoOpen} readOnly={readOnly}
+        <textarea id={`board-memo-${chat.id}`} aria-label={`${name} 메모`} hidden={!memoOpen} readOnly={readOnly || loadedChatId !== chat.id}
           value={memo}
           onChange={(e) => handleChange(e.target.value)}
           placeholder="메모 없음"

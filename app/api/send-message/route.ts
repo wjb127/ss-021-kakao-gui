@@ -13,7 +13,7 @@ import {
   upsertMessages,
 } from "@/lib/store";
 import { sendKakaoMessage } from "@/lib/kakao-sender";
-import { listChats, listMessages } from "@/lib/kakaocli";
+import { findSendTarget, listMessages } from "@/lib/kakaocli";
 import type { Message } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -54,10 +54,7 @@ async function handlePOST(req: NextRequest) {
     );
   }
 
-  // 발송 대상은 오래된(비활성) 방일 수 있어 목록 기본값(200)으로는 못 찾는다.
-  // kakaocli는 1000건 조회도 0.1초대라 깊게 찾는다.
-  const chats = await listChats(1000);
-  const targetChat = chats.find((chat) => chat.id === chatId);
+  const targetChat = await findSendTarget(chatId);
   if (!targetChat) {
     return NextResponse.json(
       { error: "선택한 카카오톡 채팅방을 찾을 수 없음" },
@@ -65,11 +62,7 @@ async function handlePOST(req: NextRequest) {
     );
   }
 
-  const isSelfChat = targetChat.member_count === 1;
-  const result = await sendKakaoMessage(text, {
-    chatName: targetChat.display_name,
-    isSelf: isSelfChat,
-  });
+  const result = await sendKakaoMessage(text, targetChat);
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 500 });
   }
@@ -111,6 +104,6 @@ async function handlePOST(req: NextRequest) {
   return NextResponse.json({
     ok: true,
     message: msg,
-    target: isSelfChat ? "나와의 채팅" : targetChat.display_name,
+    target: targetChat.chatName,
   });
 }

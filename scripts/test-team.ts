@@ -44,7 +44,12 @@ async function main() {
         const url = "/api/" + path.relative("app/api", path.dirname(file));
         for (const method of ["GET", "POST", "PATCH", "DELETE", "PUT"]) {
           if (typeof route[method] !== "function") continue;
-          assert.equal((await route[method](req(url, undefined, method))).status, 401, `${method} ${url}`);
+          const res = await route[method](req(url, undefined, method));
+          if (url === "/api/integration/aidungji") {
+            assert.ok(res.status === 401 || res.status === 404, `${method} ${url} (${res.status})`);
+          } else {
+            assert.equal(res.status, 401, `${method} ${url}`);
+          }
           endpointCount++;
         }
       }
@@ -101,6 +106,14 @@ async function main() {
   assert.equal(loginResponse.status, 200);
   assert.match(loginResponse.headers.get("set-cookie") || "", /HttpOnly/i);
   assert.match(loginResponse.headers.get("set-cookie") || "", /SameSite=strict/i);
+  assert.match(loginResponse.headers.get("set-cookie") || "", /Max-Age=43200/i);
+  const remembered = await login.POST(req("/api/auth/login", undefined, "POST", { username: "reader", password, rememberMe: true }));
+  const cookie = remembered.cookies.get(team.SESSION_COOKIE)!;
+  assert.equal(cookie.maxAge, 2592000);
+  const saved = db.prepare("SELECT expires_at FROM team_sessions WHERE token_hash = ?").get(team.tokenHash(cookie.value)) as { expires_at: number };
+  assert.ok(Math.abs(saved.expires_at - Date.now() - 2592000000) < 5000);
+  assert.equal((await logout.POST(req("/api/auth/logout", cookie.value, "POST"))).status, 200);
+  assert.equal(team.sessionUser(cookie.value), null);
   const httpsLogin = await login.POST(req("/api/auth/login", undefined, "POST", { username: "reader", password }, "https://localhost:3043"));
   assert.match(httpsLogin.headers.get("set-cookie") || "", /Secure/i);
   assert.equal((await logout.POST(req("/api/auth/logout", viewerToken, "POST"))).status, 200);

@@ -33,6 +33,8 @@ export function observeBoardChats(chats: Chat[], incomingIds: Map<string, string
       const incoming = incomingIds.get(chat.id) ?? previous?.inbound_id ?? "";
       if (!previous) { insert.run(chat.id, chat.unread_count, chat.last_message_at, incoming); continue; }
       if (chat.last_message_at < previous.observed_at) continue;
+      if (chat.last_message_at === previous.observed_at &&
+          chat.unread_count === previous.unread && incoming === previous.inbound_id) continue;
       const received = chat.unread_count > previous.unread || (chat.unread_count > 0
         && /^\d+$/.test(incoming) && /^\d+$/.test(previous.inbound_id) && BigInt(incoming) > BigInt(previous.inbound_id));
       update.run(chat.unread_count, chat.last_message_at, incoming, Number(received), Number(received), Number(received), chat.id);

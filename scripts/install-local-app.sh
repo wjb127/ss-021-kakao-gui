@@ -33,17 +33,23 @@ fi
 pnpm build
 "$PROJECT_DIR/scripts/build-macos-app.sh"
 
-if pgrep -x KakaoInbox >/dev/null; then
-  pkill -TERM -x KakaoInbox
-  for _ in $(seq 1 20); do
-    pgrep -x KakaoInbox >/dev/null || break
-    sleep 0.25
-  done
-fi
+for proc in KakaoInbox InboxDesk; do
+  if pgrep -x "$proc" >/dev/null; then
+    pkill -TERM -x "$proc"
+    for _ in $(seq 1 20); do
+      pgrep -x "$proc" >/dev/null || break
+      sleep 0.25
+    done
+  fi
+done
 
 mkdir -p "$HOME/Applications" "$HOME/Library/LaunchAgents" "$HOME/.kakaocli"
 rm -rf "$APP_TARGET"
 ditto "$APP_SOURCE" "$APP_TARGET"
+
+if [ -d "$HOME/Applications/Inbox Desk.app" ]; then
+  "$PROJECT_DIR/scripts/build-inbox-desk.sh"
+fi
 
 escaped_project="${PROJECT_DIR//\//\\/}"
 escaped_home="${HOME//\//\\/}"

@@ -13,17 +13,25 @@ trap 'rm -rf "$ICON_SOURCE_DIR"' EXIT
 rm -rf "$BUILD_DIR"
 mkdir -p "$CONTENTS_DIR/MacOS" "$CONTENTS_DIR/Resources" "$ICONSET_DIR"
 
+SWIFT_FILES=($(find "$PROJECT_DIR/macos/desk" -name '*.swift' | sort))
+
 xcrun swiftc \
   -O \
   -parse-as-library \
   -target arm64-apple-macos13.0 \
   -framework AppKit \
+  -framework SwiftUI \
   -framework Foundation \
+  -framework QuickLookUI \
+  -framework UniformTypeIdentifiers \
   -framework WebKit \
-  "$PROJECT_DIR/macos/KakaoInbox.swift" \
+  "${SWIFT_FILES[@]}" \
   -o "$CONTENTS_DIR/MacOS/KakaoInbox"
 
 cp "$PROJECT_DIR/macos/Info.plist" "$CONTENTS_DIR/Info.plist"
+if [[ -f "$PROJECT_DIR/macos/desk/Resources/DeskMark.png" ]]; then
+  cp "$PROJECT_DIR/macos/desk/Resources/DeskMark.png" "$CONTENTS_DIR/Resources/DeskMark.png"
+fi
 
 qlmanage -t -s 1024 -o "$ICON_SOURCE_DIR" "$PROJECT_DIR/public/icon.svg" >/dev/null
 ICON_PNG="$ICON_SOURCE_DIR/icon.svg.png"
@@ -36,5 +44,6 @@ done
 
 iconutil -c icns "$ICONSET_DIR" -o "$CONTENTS_DIR/Resources/AppIcon.icns"
 codesign --force --deep --sign - "$APP_DIR"
+codesign --verify "$APP_DIR"
 
 echo "$APP_DIR"

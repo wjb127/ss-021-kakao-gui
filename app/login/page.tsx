@@ -16,7 +16,7 @@ export default function LoginPage() {
         const data = new FormData(event.currentTarget);
         if (activate && data.get("password") !== data.get("confirm")) { setError("비밀번호가 일치하지 않아요."); setBusy(false); return; }
         try {
-          const response = await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.fromEntries(data)) });
+          const response = await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...Object.fromEntries(data), rememberMe: data.has("rememberMe") }) });
           const result = await response.json();
           if (!response.ok) throw new Error(result.error);
           window.location.replace("/");
@@ -26,6 +26,7 @@ export default function LoginPage() {
         <label className="block text-sm font-medium">{activate ? "초대 코드" : "아이디"}<input key={String(activate)} name={activate ? "token" : "username"} type={activate ? "password" : "text"} autoComplete={activate ? "off" : "username"} required maxLength={activate ? 100 : 32} className="team-input mt-1.5" /></label>
         <label className="block text-sm font-medium">비밀번호<input name="password" type="password" autoComplete={activate ? "new-password" : "current-password"} required minLength={activate ? 12 : 1} maxLength={128} className="team-input mt-1.5" /></label>
         {activate && <><p className="text-xs text-slate-500">12자 이상으로 설정해 주세요. 초대 코드는 24시간 동안 한 번 사용할 수 있어요.</p><label className="block text-sm font-medium">비밀번호 확인<input name="confirm" type="password" autoComplete="new-password" required minLength={12} maxLength={128} className="team-input mt-1.5" /></label></>}
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="rememberMe" />이 기기에서 30일간 로그인 유지</label>
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
         <button disabled={busy} className="team-primary w-full">{busy ? "확인 중…" : activate ? "비밀번호 설정하고 시작" : "로그인"}</button>
       </form>

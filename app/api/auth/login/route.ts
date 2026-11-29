@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authError, sameOrigin } from "@/lib/team-auth";
-import { activateAccount, audit, authenticate, consumeAttempt, createSession, SESSION_COOKIE, SESSION_SECONDS } from "@/lib/team-store";
+import { activateAccount, audit, authenticate, consumeAttempt, createSession, REMEMBERED_SESSION_SECONDS, SESSION_COOKIE, SESSION_SECONDS } from "@/lib/team-store";
 
 export async function POST(req: NextRequest) {
   if (!sameOrigin(req)) return authError("요청 출처를 확인할 수 없어요.", 403);
@@ -14,12 +14,13 @@ export async function POST(req: NextRequest) {
       ? await activateAccount(body.token, body.password)
       : await authenticate(username, body.password);
     if (!user) return authError("아이디 또는 비밀번호를 확인해 주세요.", 401);
-    const token = createSession(user.id);
+    const maxAge = body.rememberMe === true ? REMEMBERED_SESSION_SECONDS : SESSION_SECONDS;
+    const token = createSession(user.id, maxAge);
     audit(user.id, "user.login");
     const response = NextResponse.json({ user }, { headers: { "Cache-Control": "no-store" } });
     response.cookies.set(SESSION_COOKIE, token, {
       httpOnly: true, sameSite: "strict", secure: new URL(req.headers.get("origin")!).protocol === "https:",
-      path: "/", maxAge: SESSION_SECONDS,
+      path: "/", maxAge,
     });
     return response;
   } catch (error) {

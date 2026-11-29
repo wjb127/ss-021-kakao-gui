@@ -178,6 +178,17 @@ async function fetchChatDisplayNames(chatIds: string[]): Promise<Map<string, str
   return names;
 }
 
+export async function findSendTarget(chatId: string) {
+  if (!/^\d+$/.test(chatId)) return null;
+  const rows = await runQuery(`SELECT r.type, COALESCE((SELECT content FROM NTChatMeta WHERE chatId=r.chatId AND type=3 ORDER BY updatedAt DESC, revision DESC LIMIT 1), '') FROM NTChatRoom r WHERE r.chatId=${chatId}`) as [number, string][];
+  if (!rows.length) return null;
+  const [type, title] = rows[0];
+  if (type === 5) return { isSelf: true, chatName: "나와의 채팅" };
+  const chatName = title.trim() || (await listChats(0)).find(chat => chat.id === chatId)?.display_name;
+  if (!chatName || isMissingDisplayName(chatName, chatId)) return null;
+  return { isSelf: false, chatName };
+}
+
 export async function listChats(limit = 200, force = false): Promise<Chat[]> {
   const cache = getChatCache();
   // 0은 전체 목록이다. 고정 상한 때문에 오래된 고객방이 사라지지 않게 한다.

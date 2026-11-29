@@ -1,0 +1,385 @@
+import SwiftUI
+import AppKit
+
+enum CopyTrigger: Equatable {
+    case all(UUID)
+    case recent(UUID)
+}
+
+@MainActor
+final class InboxStore: ObservableObject {
+    @Published var logged = false
+    @Published var currentUser: Identity.User?
+    @Published var rooms: [Room] = []
+    @Published var entries: [Entry] = []
+    @Published var selected: String?
+    @Published var issue = ""
+    @Published var loading = false
+    @Published var messagesLoading = false
+    @Published var syncPending = false
+    @Published var hasMore = false
+    @Published var totalMessages = 0
+    @Published var admin = false
+
+    // Workspace coordination
+    @Published var activeTab: WorkspaceTab = .inbox
+    @Published var textMode = false
+    @Published var inChatSearchOpen = false
+    @Published var globalSearchOpen = false
+    @Published var inspectorVisible = true
+    @Published var jumpTarget: (roomId: String, messageId: String, nonce: Int)?
+    @Published var composerInsertText: String?
+    @Published var toastMessage: String?
+    @Published var copyTrigger: CopyTrigger?
+
+    private struct CachedRoomMessages {
+        var entries: [Entry]
+        var hasMore: Bool
+        var total: Int
+    }
+
+    private var messageCache: [String: CachedRoomMessages] = [:]
+    private var cacheOrder: [String] = []
+    private let cacheLimit = 10
+    private var loadedRoom: String?
+    private var revision: Int?
+    private var toastTask: Task<Void, Never>?
+
+    private var session = URLSession(configuration: .ephemeral)
+    private let baseURL = "http://localhost:3032"
+
+    var cookies: [HTTPCookie] {
+        session.configuration.httpCookieStorage?.cookies ?? []
+    }
+
+    private var savedCookie: HTTPCookie? {
+        HTTPCookieStorage.shared.cookies(for: URL(string: "\(baseURL)/")!)?.first { $0.name == "kakao_team_session" }
+    }
+
+    func showToast(_ message: String) {
+        toastTask?.cancel()
+        toastMessage = message
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_200_000_000)
+            if !Task.isCancelled {
+                self?.toastMessage = nil
+            }
+        }
+    }
+
+    func restoreLogin() async {
+        guard let cookie = savedCookie else { return }
+        loading = true
+        defer { loading = false }
+        session.configuration.httpCookieStorage?.setCookie(cookie)
+        do {
+            let identity = try JSONDecoder().decode(Identity.self, from: await request("/api/auth/me"))
+            currentUser = identity.user
+            admin = identity.user.role == "admin"
+            revision = identity.user.revision
+            logged = true
+            await refresh()
+        } catch {
+            if savedCookie != nil {
+                issue = error.localizedDescription
+            }
+        }
+    }
+
+    func clear() {
+        if let cookie = savedCookie { HTTPCookieStorage.shared.deleteCookie(cookie) }
+        session.invalidateAndCancel()
+        session = URLSession(configuration: .ephemeral)
+        loadedRoom = nil
+        messageCache.removeAll()
+        cacheOrder.removeAll()
+        hasMore = false
+        totalMessages = 0
+        admin = false
+        currentUser = nil
+        logged = false
+        selected = nil
+        rooms = []
+        entries = []
+        issue = ""
+        revision = nil
+        updateDockBadge()
+    }
+
+    func request(
+        _ path: String,
+        body: [String: Any]? = nil,
+        method: String = "POST",
+        timeout: TimeInterval = 15
+    ) async throws -> Data {
+        let active = session
+        guard let url = URL(string: baseURL + path) else {
+            throw NSError(domain: "Inbox", code: 400, userInfo: [NSLocalizedDescriptionKey: "잘못된 요청 경로"])
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        if let body {
+            request.httpMethod = method
+            request.setValue(baseURL, forHTTPHeaderField: "Origin")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, response) = try await active.data(for: request)
+        guard active === session else { throw CancellationError() }
+        let status = (response as? HTTPURLResponse)?.statusCode
+        if status == 401 { clear() }
+        if status == 403 { entries = [] }
+        guard status == 200 else {
+            let message = (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
+            throw NSError(domain: "Inbox", code: status ?? 0, userInfo: [NSLocalizedDescriptionKey: message ?? "연결을 확인해 주세요."])
+        }
+        return data
+    }
+
+    func login(_ name: String, _ password: String, remember: Bool) async {
+        loading = true
+        defer { loading = false }
+        do {
+            _ = try await request("/api/auth/login", body: ["username": name, "password": password, "rememberMe": remember])
+            if let cookie = savedCookie { HTTPCookieStorage.shared.deleteCookie(cookie) }
+            if remember, let cookie = cookies.first(where: { $0.name == "kakao_team_session" }) {
+                HTTPCookieStorage.shared.setCookie(cookie)
+            }
+            UserDefaults.standard.set(remember ? name : nil, forKey: "rememberedUsername")
+            logged = true
+            issue = ""
+            await refresh()
+        } catch {
+            issue = error.localizedDescription
+        }
+    }
+
+    func logout() async {
+        _ = try? await request("/api/auth/logout", body: [:])
+        clear()
+    }
+
+    func refresh() async {
+        do {
+            let identity = try JSONDecoder().decode(Identity.self, from: await request("/api/auth/me"))
+            if revision != identity.user.revision {
+                entries = []
+                selected = nil
+                rooms = []
+                messageCache.removeAll()
+                cacheOrder.removeAll()
+            }
+            currentUser = identity.user
+            admin = identity.user.role == "admin"
+            revision = identity.user.revision
+
+            let fresh = try JSONDecoder().decode([Room].self, from: await request("/api/chats"))
+            rooms = fresh
+            if !fresh.contains(where: { $0.id == selected }) {
+                selected = fresh.first(where: { $0.category == "client" })?.id ?? fresh.first?.id
+                entries = []
+            }
+            updateDockBadge()
+            issue = ""
+        } catch {
+            if !Task.isCancelled {
+                issue = error.localizedDescription
+            }
+        }
+    }
+
+    func updateDockBadge() {
+        let unreadRooms = admin ? rooms.filter { $0.category == "client" } : rooms
+        let total = unreadRooms.reduce(0) { $0 + max(0, $1.unread_count) }
+        NSApp.dockTile.badgeLabel = total > 0 ? String(total) : nil
+    }
+
+    func selectRoom(_ id: String, jumpToMessageId: String? = nil) {
+        if selected != id {
+            selected = id
+            if let cached = messageCache[id] {
+                entries = cached.entries
+                hasMore = cached.hasMore
+                totalMessages = cached.total
+                loadedRoom = id
+            } else {
+                entries = []
+                hasMore = false
+                totalMessages = 0
+                loadedRoom = nil
+            }
+        }
+        activeTab = .inbox
+        if let msgId = jumpToMessageId {
+            let nextNonce = (jumpTarget?.nonce ?? 0) + 1
+            jumpTarget = (id, msgId, nextNonce)
+        }
+    }
+
+    private func storeCache(roomId: String, entries: [Entry], hasMore: Bool, total: Int) {
+        messageCache[roomId] = CachedRoomMessages(entries: entries, hasMore: hasMore, total: total)
+        cacheOrder.removeAll { $0 == roomId }
+        cacheOrder.append(roomId)
+        while cacheOrder.count > cacheLimit {
+            let oldest = cacheOrder.removeFirst()
+            messageCache.removeValue(forKey: oldest)
+        }
+    }
+
+    func read(_ id: String?, older: Bool = false, showSpinner: Bool = false) async {
+        guard let id, let room = rooms.first(where: { $0.id == id }) else { return }
+        if showSpinner && messageCache[id] == nil {
+            messagesLoading = true
+        }
+        defer {
+            if selected == id { messagesLoading = false }
+        }
+        do {
+            var cursor = ""
+            if older, let first = entries.first {
+                var parts = URLComponents()
+                parts.queryItems = [
+                    URLQueryItem(name: "beforeTimestamp", value: first.timestamp),
+                    URLQueryItem(name: "beforeId", value: first.id)
+                ]
+                cursor = "&" + (parts.percentEncodedQuery ?? "")
+            }
+            let encodedRoomId = id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? id
+            let path = "/api/messages?paginated=1&limit=300&chatId=\(encodedRoomId)&memberCount=\(room.member_count)\(cursor)"
+            let data = try await request(path)
+            guard selected == id, !Task.isCancelled else { return }
+            let page = try JSONDecoder().decode(MessagePage.self, from: data)
+            let deletedIds = Set(page.deletedMessageIds ?? [])
+
+            if older {
+                let known = Set(entries.map(\.id))
+                entries = page.messages.filter { !known.contains($0.id) } + entries
+                hasMore = page.hasMore
+            } else if loadedRoom == id, let boundary = page.messages.first?.timestamp, entries.first.map({ $0.timestamp < boundary }) == true {
+                let olderKept = entries.filter { $0.timestamp < boundary }
+                let pageIds = Set(page.messages.map(\.id))
+                entries = olderKept.filter { !pageIds.contains($0.id) && !deletedIds.contains($0.id) } + page.messages
+            } else {
+                entries = page.messages
+                hasMore = page.hasMore
+            }
+            totalMessages = page.total ?? entries.count
+            syncPending = page.syncPending ?? false
+            loadedRoom = id
+            storeCache(roomId: id, entries: entries, hasMore: hasMore, total: totalMessages)
+            issue = ""
+        } catch {
+            if selected == id && !Task.isCancelled {
+                issue = error.localizedDescription
+            }
+        }
+    }
+
+    func loadAround(roomId: String, messageId: String) async -> Bool {
+        if entries.contains(where: { $0.id == messageId }) { return true }
+        do {
+            struct ContextResp: Decodable { let messages: [Entry] }
+            let encodedRoom = roomId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? roomId
+            let encodedMsg = messageId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? messageId
+            let data = try await request("/api/messages?chatId=\(encodedRoom)&aroundMessageId=\(encodedMsg)&radius=60&sync=0")
+            guard selected == roomId else { return false }
+            let resp = try JSONDecoder().decode(ContextResp.self, from: data)
+            var merged: [String: Entry] = [:]
+            for e in entries { merged[e.id] = e }
+            for e in resp.messages { merged[e.id] = e }
+            entries = merged.values.sorted { ($0.timestamp, $0.id) < ($1.timestamp, $1.id) }
+            storeCache(roomId: roomId, entries: entries, hasMore: hasMore, total: max(totalMessages, entries.count))
+            return entries.contains(where: { $0.id == messageId })
+        } catch {
+            showToast(error.localizedDescription)
+            return false
+        }
+    }
+
+    func updateAttachmentPath(roomId: String, messageId: String, path: String) {
+        if selected == roomId, let idx = entries.firstIndex(where: { $0.id == messageId }) {
+            entries[idx].localFilePath = path
+            storeCache(roomId: roomId, entries: entries, hasMore: hasMore, total: totalMessages)
+        } else if var cached = messageCache[roomId], let idx = cached.entries.firstIndex(where: { $0.id == messageId }) {
+            cached.entries[idx].localFilePath = path
+            messageCache[roomId] = cached
+        }
+    }
+
+    func move(_ room: Room, to stage: Stage, before target: Room? = nil) async {
+        do {
+            var body: [String: Any] = [
+                "chatId": room.id,
+                "stage": stage.rawValue,
+                "revision": room.board?.revision ?? 0
+            ]
+            if let target {
+                var order = rooms
+                    .filter { $0.id != room.id && ($0.board?.stage ?? "new") == stage.rawValue }
+                    .sorted { ($0.board?.position ?? 0) < ($1.board?.position ?? 0) }
+                if let index = order.firstIndex(where: { $0.id == target.id }) {
+                    order.insert(room, at: index)
+                    body["order"] = order.map { ["id": $0.id, "revision": $0.board?.revision ?? 0] as [String: Any] }
+                }
+            }
+            _ = try await request("/api/board", body: body)
+            await refresh()
+        } catch {
+            let message = error.localizedDescription
+            await refresh()
+            issue = message
+        }
+    }
+
+    func setCategory(_ roomId: String, category: String?) async {
+        do {
+            let body: [String: Any] = ["chatId": roomId, "category": category as Any]
+            _ = try await request("/api/categorize", body: body)
+            await refresh()
+            showToast(category == nil ? "분류 해제됨" : "분류 변경됨")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    func createManualChat(_ displayName: String) async {
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        do {
+            let data = try await request("/api/manual-chat", body: ["displayName": trimmed])
+            let result = try JSONDecoder().decode([String: String].self, from: data)
+            await refresh()
+            if let id = result["id"] {
+                selectRoom(id)
+            }
+            showToast("새 대화를 만들었습니다")
+        } catch {
+            issue = error.localizedDescription
+        }
+    }
+
+    func deleteManualChat(_ roomId: String) async {
+        guard roomId.hasPrefix("manual_") else { return }
+        do {
+            _ = try await request("/api/manual-chat", body: ["chatId": roomId], method: "DELETE")
+            messageCache.removeValue(forKey: roomId)
+            await refresh()
+            showToast("수동 대화를 삭제했습니다")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    func sendMessage(roomId: String, text: String) async throws {
+        struct SendResp: Decodable { let message: Entry? }
+        let data = try await request("/api/send-message", body: ["chatId": roomId, "text": text, "confirmed": true], timeout: 75)
+        if let resp = try? JSONDecoder().decode(SendResp.self, from: data), let msg = resp.message, selected == roomId {
+            if !entries.contains(where: { $0.id == msg.id }) {
+                entries.append(msg)
+            }
+        }
+        await read(roomId)
+        showToast("메시지를 보냈습니다")
+    }
+}

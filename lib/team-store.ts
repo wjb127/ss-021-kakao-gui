@@ -6,6 +6,7 @@ import { TEAM_LIMIT, type TeamUser } from "./team-types";
 const scrypt = promisify(scryptCallback);
 export const SESSION_COOKIE = "kakao_team_session";
 export const SESSION_SECONDS = 60 * 60 * 12;
+export const REMEMBERED_SESSION_SECONDS = 60 * 60 * 24 * 30;
 interface UserRow {
   id: string; username: string; display_name: string; role: "admin" | "viewer";
   active: number; password_hash: string | null; revision: number;
@@ -161,11 +162,11 @@ export async function authenticate(username: string, password: string) {
   return current ? publicUser(current) : null;
 }
 
-export function createSession(userId: string) {
+export function createSession(userId: string, lifetimeSeconds = SESSION_SECONDS) {
   const db = teamDb();
   const token = randomBytes(32).toString("base64url");
   db.prepare("DELETE FROM team_sessions WHERE expires_at <= ?").run(Date.now());
-  db.prepare("INSERT INTO team_sessions VALUES (?, ?, ?)").run(tokenHash(token), userId, Date.now() + SESSION_SECONDS * 1000);
+  db.prepare("INSERT INTO team_sessions VALUES (?, ?, ?)").run(tokenHash(token), userId, Date.now() + lifetimeSeconds * 1000);
   return token;
 }
 

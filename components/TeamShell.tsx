@@ -19,9 +19,14 @@ export function TeamShell({ children }: { children: React.ReactNode }) {
     if (publicPage) return;
     let disposed = false;
     let signature: string | null = null;
+    let checking = false;
+    const controller = new AbortController();
     const check = async () => {
+      if (checking || disposed) return;
+      checking = true;
       try {
-        const response = await fetch("/api/auth/me", { cache: "no-store" });
+        const response = await fetch("/api/auth/me", { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]) });
+        if (disposed) return;
         if (response.status === 401) { window.location.replace("/login"); return; }
         if (!response.ok) throw new Error("session");
         const data = await response.json() as { user: TeamUser };
@@ -32,13 +37,14 @@ export function TeamShell({ children }: { children: React.ReactNode }) {
         signature = next;
         setUser(data.user); setError(false);
       } catch { if (!disposed) { setUser(null); setError(true); } }
+      finally { checking = false; }
     };
     void check();
     const timer = window.setInterval(check, 15_000);
     const focus = () => { void check(); };
     window.addEventListener("focus", focus);
     window.addEventListener("pageshow", focus);
-    return () => { disposed = true; clearInterval(timer); window.removeEventListener("focus", focus); window.removeEventListener("pageshow", focus); };
+    return () => { disposed = true; controller.abort(); clearInterval(timer); window.removeEventListener("focus", focus); window.removeEventListener("pageshow", focus); };
   }, [publicPage]);
 
   if (publicPage) return children;

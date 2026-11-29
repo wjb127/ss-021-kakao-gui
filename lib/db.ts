@@ -186,6 +186,12 @@ export function getDb(): Database.Database {
     }
   }
 
+  // 기존 캐시 변환은 한 번만 실행한다. 매 부팅의 전체 메시지 스캔은
+  // launchd 백그라운드 I/O 제한 아래에서 모든 HTTP 응답을 지연시킨다.
+  const eventMigrationKey = "migration:kakao-events:v1";
+  if (_db.prepare("SELECT 1 FROM app_settings WHERE key = ?").get(eventMigrationKey)) {
+    return _db;
+  }
   const eventChatRows = _db.prepare(
     `SELECT DISTINCT chat_id FROM messages
      WHERE type = 'system' AND json_valid(text)
@@ -245,6 +251,8 @@ export function getDb(): Database.Database {
         );
       }
     }
+    _db!.prepare("INSERT INTO app_settings (key, value) VALUES (?, ?)")
+      .run(eventMigrationKey, "done");
   });
   normalizeCached(eventChatRows.map((row) => row.chat_id));
 

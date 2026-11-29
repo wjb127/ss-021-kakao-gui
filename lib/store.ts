@@ -238,7 +238,9 @@ export function getSetting(key: string): string | null {
 export function setSetting(key: string, value: string): void {
   const db = getDb();
   db.prepare(
-    "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)",
+    `INSERT INTO app_settings (key, value) VALUES (?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value
+     WHERE app_settings.value IS NOT excluded.value`,
   ).run(key, value);
 }
 
@@ -851,4 +853,37 @@ export function incrementDailyCount(prefix: string): number {
   const next = getDailyCount(prefix) + 1;
   setSetting(todayKey(prefix), String(next));
   return next;
+}
+
+function formatPreviewText(text: string, type: string): string {
+  const cleaned = text.replace(/\s+/g, " ").trim();
+  if (cleaned) {
+    return cleaned.length > 80 ? `${cleaned.slice(0, 79)}…` : cleaned;
+  }
+  if (type === "photo" || type === "image" || type === "multi_photo") return "[사진]";
+  if (type === "video") return "[동영상]";
+  if (type === "file") return "[파일]";
+  if (type === "audio") return "[음성]";
+  return "[메시지]";
+}
+
+export function getLastMessagePreviews(): Map<string, string> {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT chat_id, text, type
+       FROM (
+         SELECT chat_id, text, type,
+                ROW_NUMBER() OVER (PARTITION BY chat_id ORDER BY timestamp DESC, id DESC) AS rn
+         FROM messages
+         WHERE is_deleted = 0
+       )
+       WHERE rn = 1`,
+    )
+    .all() as { chat_id: string; text: string; type: string }[];
+  const result = new Map<string, string>();
+  for (const row of rows) {
+    result.set(row.chat_id, formatPreviewText(row.text ?? "", row.type ?? "text"));
+  }
+  return result;
 }

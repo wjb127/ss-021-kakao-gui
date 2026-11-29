@@ -106,7 +106,8 @@ async function handleGET(req: NextRequest) {
           upsertMessages(await enrichCachedMessages(chatId, getCachedMessagePage(chatId, { limit }).messages));
         }
       });
-      if (shouldSync) await waitForRefresh(job);
+      // 저장된 대화는 즉시 반환하고 syncPending 폴링으로 최신 내용을 받는다.
+      if (shouldSync && !hasCache) await waitForRefresh(job);
     }
     const fresh = job?.value ?? [];
     const page = shouldCache ? getCachedMessagePage(chatId, { limit })

@@ -8,7 +8,7 @@ import { getRefreshJob, startRefreshJob, waitForRefresh } from "@/lib/refresh-jo
 import type { Chat } from "@/lib/types";
 import type { NextRequest } from "next/server";
 import { getChatSnapshot, listChats } from "@/lib/kakaocli";
-import { getCategories, getManualChats } from "@/lib/store";
+import { getCategories, getLastMessagePreviews, getManualChats } from "@/lib/store";
 import { getBoardStates } from "@/lib/board-store";
 
 export const dynamic = "force-dynamic";
@@ -32,7 +32,7 @@ async function handleGET(req: NextRequest, user: TeamUser) {
   const job = polling ? getRefreshJob<Chat[]>(key)
     : startRefreshJob(key, () => listChats(limit, true), force ? 0 : 15_000);
   if (job?.pending) {
-    after(() => job.promise);
+    try { after(() => job.promise); } catch { /* direct unit-test invocation outside Next.js request scope */ }
     if (!polling && !snapshot) await waitForRefresh(job);
   }
   const [chats, categories, manualChats] = await Promise.all([
@@ -56,8 +56,13 @@ async function handleGET(req: NextRequest, user: TeamUser) {
   }));
 
   const boards = getBoardStates();
+  const previews = getLastMessagePreviews();
   const all = [...merged, ...manualMerged].filter((chat) => canReadChat(user, String(chat.id)))
-    .map((chat) => ({ ...chat, board: boards.get(String(chat.id)) ?? { stage: "new", revision: 0, position: 0 } }));
+    .map((chat) => ({
+      ...chat,
+      last_message_preview: previews.get(String(chat.id)),
+      board: boards.get(String(chat.id)) ?? { stage: "new", revision: 0, position: 0 },
+    }));
   const timing = `chats;dur=${(performance.now() - startedAt).toFixed(1)}`;
   if (wantedId) {
     return NextResponse.json(all.filter((c) => String(c.id) === wantedId), {

@@ -123,10 +123,12 @@ export default function Home() {
   }, []);
 
   const chatsRef = useRef<Chat[]>([]);
+  const chatsFailuresRef = useRef(0);
   useEffect(() => { chatsRef.current = chats; }, [chats]);
 
   const loadChats = useCallback((showLoading = true, poll = false, force = false) => {
     if (chatsRequestRef.current) return chatsRequestRef.current;
+    if (force) chatsFailuresRef.current = 0;
 
     if (showLoading) setChatsLoading(true);
     if (showLoading) setChatsNotice("채팅 목록 새로고침 중…");
@@ -134,13 +136,19 @@ export default function Home() {
     const request = fetchRefreshJson<Chat[]>(poll ? "/api/chats?poll=1" : force ? "/api/chats?fresh=1" : "/api/chats", signal)
       .then(({ data, headers }) => {
         if (!Array.isArray(data)) throw new Error("잘못된 목록 응답");
+        chatsFailuresRef.current = 0;
         setChats((previous) => reconcileChats(previous, data));
         setChatsLoading(false);
         const pending = headers.get("X-Refresh-Pending") === "1";
         setChatsPending(pending);
         setChatsNotice(pending ? "저장된 목록 표시 중 · 최신 목록을 가져오고 있어요." : headers.get("X-Refresh-Failed") === "1" ? "목록 갱신 실패 · 기존 목록을 유지했어요. 다시 시도해 주세요." : "");
       })
-      .catch(() => { setChatsPending(false); setChatsNotice("목록 연결이 지연돼요. 기존 목록을 유지했어요. 다시 시도해 주세요."); })
+      .catch(() => {
+        // 일시적인 연결 지연 뒤 빈 목록이 1분 동안 남지 않도록 캐시 조회를 재시도한다.
+        chatsFailuresRef.current += 1;
+        setChatsPending(chatsFailuresRef.current < 3);
+        setChatsNotice("목록 연결이 지연돼요. 기존 목록을 유지했어요. 다시 시도해 주세요.");
+      })
       .finally(() => {
         chatsRequestRef.current = null;
         if (showLoading) setChatsLoading(false);

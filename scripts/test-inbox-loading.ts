@@ -41,8 +41,10 @@ const chats = loadRoute("app/api/chats/route.ts", {
     getChatSnapshot: () => [room],
     listChats: async () => { sourceCalls++; if (slowSource) await slowSource; if (sourceError) throw new Error("원본 조회 실패"); return [room]; },
   },
-  "@/lib/store": { getCategories: async () => ({}), getManualChats: () => [] },
+  "@/lib/store": { getCategories: async () => ({}), getManualChats: () => [], getLastMessagePreviews: () => new Map() },
 });
+
+async function main() {
 assert.equal((await chats(request(""))).headers.get("X-Chat-Snapshot"), "1");
 assert.equal(sourceCalls, 1, "저장된 목록 반환과 함께 백그라운드 갱신을 시작한다");
 await refreshJobs.getRefreshJob("chats:0")?.promise;
@@ -72,11 +74,12 @@ let count = 10;
 let sourceWindow = "";
 let backfills = 0;
 let enrichments = 0;
+let slowMessages: Promise<void> | null = null;
 const page = { messages: [], total: 10, hasMore: false, nextCursor: null };
 const messages = loadRoute("app/api/messages/route.ts", {
   "next/server": next,
   "@/lib/kakaocli": {
-    listMessages: async (_id: string, since: string) => { sourceWindow = since; return []; },
+    listMessages: async (_id: string, since: string) => { sourceWindow = since; if (slowMessages) await slowMessages; return []; },
     enrichCachedMessages: async () => { enrichments++; return []; },
   },
   "@/lib/message-backfill": {
@@ -109,4 +112,22 @@ assert.equal(enrichments, 0, "첨부 보정은 최신 응답을 지연시키면 
 for (const fn of deferred) await fn();
 assert.equal(backfills, 1);
 assert.equal(enrichments, 1);
+count = 10;
+let releaseMessages!: () => void;
+slowMessages = new Promise<void>((resolve) => { releaseMessages = resolve; });
+const messageBegan = performance.now();
+const cachedResponse = await messages(request("chatId=slow-cached&memberCount=2&paginated=1"));
+assert.ok(performance.now() - messageBegan < 100, "캐시된 대화는 느린 원본 동기화를 기다리지 않는다");
+const cachedBody = await cachedResponse.json();
+assert.equal(cachedBody.total, 10);
+assert.equal(cachedBody.syncPending, true, "백그라운드 동기화를 계속 폴링해야 한다");
+releaseMessages();
+await refreshJobs.getRefreshJob("messages:slow-cached:true")?.promise;
+assert.equal((await (await messages(request("chatId=slow-cached&memberCount=2&paginated=1&sync=0"))).json()).syncPending, false);
 console.log("PASS: 목록 즉시 응답, 원본 갱신, 캐시 페이지, 최근 3일 우선, 과거·첨부 후처리");
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

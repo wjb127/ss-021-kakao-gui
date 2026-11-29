@@ -1,0 +1,128 @@
+import SwiftUI
+
+struct DeskSettings: View {
+    @ObservedObject var inbox: InboxStore
+    @Environment(\.dismiss) var dismiss
+    @State private var values: [String: String] = [:]
+    @State private var ready = false
+    @State private var note = ""
+
+    private func field(_ key: String) -> Binding<String> {
+        Binding(get: { values[key] ?? "" }, set: { values[key] = $0 })
+    }
+
+    private func toggle(_ key: String) -> Binding<Bool> {
+        Binding(get: { values[key] == "1" }, set: { values[key] = $0 ? "1" : "0" })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("인박스 설정")
+                    .font(.system(size: 16, weight: .bold))
+                Spacer()
+                Button("닫기") { dismiss() }
+                    .buttonStyle(CraftSecondaryButtonStyle(compact: true))
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle("카카오톡 답변 전송 허용", isOn: toggle("send_enabled"))
+                Toggle("백그라운드 워커 활성화", isOn: toggle("worker_enabled"))
+                HStack {
+                    Text("확인 주기(초)")
+                        .font(.system(size: 12))
+                        .frame(width: 110, alignment: .leading)
+                    TextField("30", text: field("poll_interval_sec"))
+                        .textFieldStyle(.roundedBorder)
+                }
+            }
+            .craftCard()
+
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle("텔레그램 알림", isOn: toggle("telegram_enabled"))
+                HStack {
+                    Text("봇 토큰")
+                        .font(.system(size: 12))
+                        .frame(width: 110, alignment: .leading)
+                    SecureField("Telegram Bot Token", text: field("telegram_bot_token"))
+                        .textFieldStyle(.roundedBorder)
+                }
+                HStack {
+                    Text("채팅 ID")
+                        .font(.system(size: 12))
+                        .frame(width: 110, alignment: .leading)
+                    TextField("Chat ID", text: field("telegram_chat_id"))
+                        .textFieldStyle(.roundedBorder)
+                }
+                HStack {
+                    Text("인박스 URL")
+                        .font(.system(size: 12))
+                        .frame(width: 110, alignment: .leading)
+                    TextField("http://localhost:3032", text: field("app_url"))
+                        .textFieldStyle(.roundedBorder)
+                }
+                HStack(spacing: 8) {
+                    Button("채팅 ID 감지") {
+                        Task {
+                            do {
+                                let data = try await inbox.request("/api/telegram/init", body: [:])
+                                struct Result: Decodable { let chatId: String }
+                                values["telegram_chat_id"] = try JSONDecoder().decode(Result.self, from: data).chatId
+                                note = "채팅 ID를 감지했습니다."
+                            } catch { note = error.localizedDescription }
+                        }
+                    }
+                    .buttonStyle(CraftSecondaryButtonStyle(compact: true))
+
+                    Button("테스트 알림 보내기") {
+                        Task {
+                            do {
+                                let result = try JSONDecoder().decode([String: Bool].self, from: await inbox.request("/api/test-push", body: [:]))
+                                note = result["ok"] == true ? "테스트 알림을 보냈습니다." : "전송 실패"
+                            } catch { note = error.localizedDescription }
+                        }
+                    }
+                    .buttonStyle(CraftSecondaryButtonStyle(compact: true))
+                }
+                .disabled(!ready)
+            }
+            .craftCard()
+
+            if !note.isEmpty {
+                Text(note)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(CraftTheme.textSecondary)
+            }
+
+            HStack {
+                Spacer()
+                Button("취소") { dismiss() }
+                    .buttonStyle(CraftSecondaryButtonStyle())
+                Button("저장") {
+                    Task {
+                        do {
+                            _ = try await inbox.request("/api/settings", body: values)
+                            inbox.showToast("설정을 저장했습니다")
+                            dismiss()
+                        } catch { note = error.localizedDescription }
+                    }
+                }
+                .buttonStyle(CraftPrimaryButtonStyle())
+                .disabled(!ready)
+            }
+        }
+        .padding(18)
+        .frame(width: 480)
+        .background(CraftTheme.windowBg)
+        .task {
+            do {
+                let settings = try JSONDecoder().decode([String: String].self, from: await inbox.request("/api/settings"))
+                let allowed = ["send_enabled", "worker_enabled", "poll_interval_sec", "telegram_enabled", "telegram_bot_token", "telegram_chat_id", "app_url"]
+                values = settings.filter { allowed.contains($0.key) }
+                ready = true
+            } catch {
+                note = error.localizedDescription
+            }
+        }
+    }
+}
