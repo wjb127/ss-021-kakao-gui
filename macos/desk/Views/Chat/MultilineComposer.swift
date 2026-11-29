@@ -4,7 +4,6 @@ import AppKit
 struct DeskComposerBar: View {
     @ObservedObject var inbox: InboxStore
     let room: Room
-    let onOpenAIDraft: () -> Void
 
     @State private var draft = ""
     @State private var confirming = false
@@ -50,11 +49,6 @@ struct DeskComposerBar: View {
                         .font(.system(size: 11))
                         .foregroundColor(CraftTheme.textMuted)
                     Spacer()
-                    Button("✨ AI 초안") {
-                        onOpenAIDraft()
-                    }
-                    .buttonStyle(CraftSecondaryButtonStyle(compact: true))
-
                     Button("보내기 ⌘↵") {
                         confirming = true
                     }

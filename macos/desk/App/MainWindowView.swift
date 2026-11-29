@@ -8,7 +8,6 @@ struct MainWindowView: View {
     @State private var rememberMe = UserDefaults.standard.string(forKey: "rememberedUsername") != nil
     @State private var password = ""
 
-    @State private var inspectorTab: InspectorTab = .work
     @State private var settingsOpen = false
     @State private var restoreOpen = false
     @State private var newChatOpen = false
@@ -271,10 +270,6 @@ struct MainWindowView: View {
                             ChatPaneView(
                                 inbox: inbox,
                                 room: room,
-                                onOpenAIDraft: {
-                                    inbox.inspectorVisible = true
-                                    inspectorTab = .reply
-                                },
                                 onOpenRestore: { restoreOpen = true }
                             )
                             .id(room.id)
@@ -296,7 +291,7 @@ struct MainWindowView: View {
                     if inbox.inspectorVisible {
                         Group {
                             if let room = selectedRoom {
-                                InspectorView(inbox: inbox, room: room, selectedTab: $inspectorTab)
+                                InspectorView(inbox: inbox, room: room)
                             } else {
                                 Text("대화를 선택하면 업무 정보가 표시됩니다")
                                     .font(.system(size: 12))

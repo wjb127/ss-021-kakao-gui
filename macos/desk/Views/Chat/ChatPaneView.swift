@@ -4,10 +4,10 @@ import AppKit
 struct ChatPaneView: View {
     @ObservedObject var inbox: InboxStore
     let room: Room
-    let onOpenAIDraft: () -> Void
     let onOpenRestore: () -> Void
 
     @AppStorage("desk.copyDays") private var copyDays: Int = 2
+    @State private var copyDaysText = ""
     @State private var copyBusy = false
     @State private var bulkDownloading = false
     @State private var bulkProgressText = ""
@@ -63,7 +63,7 @@ struct ChatPaneView: View {
             }
 
             if inbox.admin && !room.id.hasPrefix("manual_") {
-                DeskComposerBar(inbox: inbox, room: room, onOpenAIDraft: onOpenAIDraft)
+                DeskComposerBar(inbox: inbox, room: room)
                     .id(room.id)
             }
         }
@@ -159,25 +159,19 @@ struct ChatPaneView: View {
                 // N일 복사 + 전체복사 그룹
                 HStack(spacing: 2) {
                     HStack(spacing: 2) {
-                        TextField("일", value: $copyDays, format: .number)
+                        TextField("", text: $copyDaysText)
                             .textFieldStyle(.plain)
-                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                            .frame(width: 28)
-                            .multilineTextAlignment(.center)
-                        Text("일")
-                            .font(.system(size: 11))
-                            .foregroundColor(CraftTheme.textMuted)
-                        Menu {
-                            ForEach([1, 2, 7, 14, 30], id: \.self) { d in
-                                Button("\(d)일") { copyDays = d }
+                            .onAppear { copyDaysText = String(copyDays) }
+                            .onChange(of: copyDaysText) { raw in
+                                // 숫자만 남기고 바로 반영 (Enter 없이도 일복사에 적용)
+                                let digits = String(raw.filter(\.isNumber).prefix(4))
+                                if digits != raw { copyDaysText = digits; return }
+                                if let n = Int(digits), n > 0 { copyDays = n }
                             }
-                        } label: {
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundColor(CraftTheme.textMuted)
-                        }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
+                            .onSubmit { if Int(copyDaysText) != nil { Task { await copyMessages(all: false, days: copyDays) } } }
+                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                            .frame(width: 34)
+                            .multilineTextAlignment(.center)
                     }
                     .padding(.horizontal, 6)
                     .frame(height: 24)
@@ -192,7 +186,7 @@ struct ChatPaneView: View {
                     .foregroundColor(CraftTheme.textPrimary)
                     .padding(.horizontal, 7)
                     .frame(height: 24)
-                    .disabled(copyBusy || !(1...3650).contains(copyDays))
+                    .disabled(copyBusy || Int(copyDaysText) == nil || !(1...3650).contains(copyDays))
                     .help("최근 \(copyDays)일치 대화 복사 (⌘⌥C)")
 
                     Rectangle().fill(CraftTheme.border).frame(width: 1, height: 14)
