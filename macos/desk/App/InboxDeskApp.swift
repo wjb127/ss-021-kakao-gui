@@ -30,7 +30,8 @@ struct DeskApp: App {
             CommandMenu("대화") {
                 Button("대화 내 검색") {
                     if inbox.logged && inbox.activeTab == .inbox {
-                        inbox.inChatSearchOpen.toggle()
+                        inbox.inChatSearchOpen = true
+                        inbox.inChatSearchFocusNonce += 1
                     }
                 }
                 .keyboardShortcut("f", modifiers: .command)

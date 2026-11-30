@@ -213,11 +213,11 @@ struct ChatPaneView: View {
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(CraftTheme.border, lineWidth: 1))
 
                 Button {
-                    inbox.inChatSearchOpen.toggle()
-                    if !inbox.inChatSearchOpen {
-                        searchQuery = ""
-                        searchHits = []
-                        highlightedId = nil
+                    if inbox.inChatSearchOpen {
+                        closeInChatSearch()
+                    } else {
+                        inbox.inChatSearchOpen = true
+                        inbox.inChatSearchFocusNonce += 1
                     }
                 } label: {
                     Image(systemName: "magnifyingglass")
@@ -257,15 +257,18 @@ struct ChatPaneView: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12))
                 .foregroundColor(CraftTheme.textMuted)
-            TextField("현재 대화 내용 검색…", text: $searchQuery)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12.5))
-                .onChange(of: searchQuery) { q in
-                    runInChatSearch(q)
-                }
-                .onSubmit {
-                    moveSearch(1)
-                }
+            AutoFocusSearchField(
+                text: $searchQuery,
+                placeholder: "현재 대화 내용 검색… (Enter 다음 · Shift+Enter 이전 · Esc 닫기)",
+                fontSize: 12.5,
+                focusNonce: inbox.inChatSearchFocusNonce,
+                onSubmit: { dir in moveSearch(dir) },
+                onEscape: { closeInChatSearch() }
+            )
+            .frame(height: 22)
+            .onChange(of: searchQuery) { q in
+                runInChatSearch(q)
+            }
 
             if searchLoading {
                 ProgressView().controlSize(.small)
@@ -282,10 +285,7 @@ struct ChatPaneView: View {
                 .buttonStyle(CraftSecondaryButtonStyle(compact: true))
                 .disabled(searchHits.isEmpty)
             Button("✕") {
-                inbox.inChatSearchOpen = false
-                searchQuery = ""
-                searchHits = []
-                highlightedId = nil
+                closeInChatSearch()
             }
             .buttonStyle(CraftSecondaryButtonStyle(compact: true))
 
@@ -298,6 +298,15 @@ struct ChatPaneView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 7)
         .background(CraftTheme.titlebarBg)
+    }
+
+    private func closeInChatSearch() {
+        inbox.inChatSearchOpen = false
+        searchQuery = ""
+        searchHits = []
+        searchIndex = 0
+        searchError = ""
+        highlightedId = nil
     }
 
     // MARK: - Bubble Feed

@@ -37,6 +37,7 @@ final class InboxStore: ObservableObject {
     @Published var activeTab: WorkspaceTab = .inbox
     @Published var textMode = false
     @Published var inChatSearchOpen = false
+    @Published var inChatSearchFocusNonce = 0
     @Published var globalSearchOpen = false
     @Published var inspectorVisible = true
     @Published var jumpTarget: (roomId: String, messageId: String, nonce: Int)?

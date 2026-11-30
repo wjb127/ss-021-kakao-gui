@@ -22,12 +22,18 @@ struct GlobalSearchModal: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 14))
                     .foregroundColor(CraftTheme.textMuted)
-                TextField("대화방 · 메시지 · 메모 통합 검색 (2글자 이상)", text: $query)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 14))
-                    .onChange(of: query) { q in
-                        scheduleSearch(q)
-                    }
+                AutoFocusSearchField(
+                    text: $query,
+                    placeholder: "대화방 · 메시지 · 메모 통합 검색 (2글자 이상)",
+                    fontSize: 14,
+                    focusNonce: 1,
+                    onSubmit: { _ in },
+                    onEscape: { dismiss() }
+                )
+                .frame(height: 24)
+                .onChange(of: query) { q in
+                    scheduleSearch(q)
+                }
                 if loading { ProgressView().controlSize(.small) }
                 Button("닫기") { dismiss() }
                     .buttonStyle(CraftSecondaryButtonStyle(compact: true))
