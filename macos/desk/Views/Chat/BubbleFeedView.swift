@@ -1,0 +1,649 @@
+import SwiftUI
+import AppKit
+
+// MARK: - Custom TextKit 2 Attributes
+
+private extension NSAttributedString.Key {
+    static let craftBubbleStyle = NSAttributedString.Key("CraftBubbleStyle")
+    static let craftAttachmentCopyText = NSAttributedString.Key("CraftAttachmentCopyText")
+}
+
+private enum CraftBubbleKind: Equatable {
+    case datePill
+    case incoming(highlighted: Bool)
+    case outgoing(highlighted: Bool)
+}
+
+private final class CraftBubbleStyleAttr: NSObject {
+    let kind: CraftBubbleKind
+    init(_ kind: CraftBubbleKind) {
+        self.kind = kind
+    }
+}
+
+// MARK: - TextKit 2 Bubble Fragment
+
+private final class CraftBubbleLayoutFragment: NSTextLayoutFragment {
+    private let kind: CraftBubbleKind
+
+    init(textElement: NSTextElement, range rangeInElement: NSTextRange?, kind: CraftBubbleKind) {
+        self.kind = kind
+        super.init(textElement: textElement, range: rangeInElement)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var renderingSurfaceBounds: CGRect {
+        super.renderingSurfaceBounds.insetBy(dx: -24, dy: -14)
+    }
+
+    override func draw(at point: CGPoint, in context: CGContext) {
+        let lineBounds = textLineFragments
+            .map { $0.typographicBounds }
+            .filter { !$0.isEmpty }
+
+        if let first = lineBounds.first {
+            let union = lineBounds.dropFirst().reduce(first) { $0.union($1) }
+            let box = union.offsetBy(dx: point.x, dy: point.y)
+
+            context.saveGState()
+            switch kind {
+            case .datePill:
+                let pillRect = box.insetBy(dx: -12, dy: -4)
+                let path = CGPath(
+                    roundedRect: pillRect,
+                    cornerWidth: pillRect.height / 2,
+                    cornerHeight: pillRect.height / 2,
+                    transform: nil
+                )
+                context.setFillColor(NSColor(CraftTheme.surfaceMuted).cgColor)
+                context.addPath(path)
+                context.fillPath()
+                context.setStrokeColor(NSColor(CraftTheme.border).cgColor)
+                context.setLineWidth(1)
+                context.addPath(path)
+                context.strokePath()
+
+            case .incoming(let highlighted):
+                let bubbleRect = box.insetBy(dx: -12, dy: -8)
+                let path = CGPath(roundedRect: bubbleRect, cornerWidth: 12, cornerHeight: 12, transform: nil)
+                context.setFillColor(NSColor(CraftTheme.bubbleIn).cgColor)
+                context.addPath(path)
+                context.fillPath()
+                let strokeColor = highlighted ? NSColor(Color(hex: 0xF59E0B)) : NSColor(CraftTheme.bubbleInBorder)
+                context.setStrokeColor(strokeColor.cgColor)
+                context.setLineWidth(highlighted ? 2 : 1)
+                context.addPath(path)
+                context.strokePath()
+
+            case .outgoing(let highlighted):
+                let bubbleRect = box.insetBy(dx: -12, dy: -8)
+                let path = CGPath(roundedRect: bubbleRect, cornerWidth: 12, cornerHeight: 12, transform: nil)
+                context.setFillColor(NSColor(CraftTheme.bubbleOut).cgColor)
+                context.addPath(path)
+                context.fillPath()
+                let strokeColor = highlighted ? NSColor(Color(hex: 0xF59E0B)) : NSColor(CraftTheme.bubbleOutBorder)
+                context.setStrokeColor(strokeColor.cgColor)
+                context.setLineWidth(highlighted ? 2 : 1)
+                context.addPath(path)
+                context.strokePath()
+            }
+            context.restoreGState()
+        }
+
+        super.draw(at: point, in: context)
+    }
+}
+
+// MARK: - Interactive Attachment Embed Provider
+
+private final class AttachmentCardTextAttachment: NSTextAttachment {
+    static let customFileType = "com.kakao-inbox.attachment-card"
+    let inbox: InboxStore
+    let room: Room
+    let entry: Entry
+
+    init(inbox: InboxStore, room: Room, entry: Entry) {
+        self.inbox = inbox
+        self.room = room
+        self.entry = entry
+        super.init(data: nil, ofType: Self.customFileType)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+
+private final class AttachmentCardViewProvider: NSTextAttachmentViewProvider {
+    private static let registerOnce: Void = {
+        NSTextAttachment.registerViewProviderClass(
+            AttachmentCardViewProvider.self,
+            forFileType: AttachmentCardTextAttachment.customFileType
+        )
+    }()
+
+    static func ensureRegistered() {
+        _ = registerOnce
+    }
+
+    private var cachedHostingView: NSView?
+
+    override func loadView() {
+        guard let att = textAttachment as? AttachmentCardTextAttachment else {
+            view = NSView()
+            return
+        }
+        let host = NSHostingView(
+            rootView: AttachmentCardView(inbox: att.inbox, room: att.room, entry: att.entry)
+        )
+        cachedHostingView = host
+        view = host
+    }
+
+    override func attachmentBounds(
+        for attributes: [NSAttributedString.Key: Any],
+        location: any NSTextLocation,
+        textContainer: NSTextContainer?,
+        proposedLineFragment: CGRect,
+        position: CGPoint
+    ) -> CGRect {
+        if cachedHostingView == nil {
+            loadView()
+        }
+        let fitting = cachedHostingView?.fittingSize ?? .zero
+        let fallbackHeight: CGFloat = {
+            if let att = textAttachment as? AttachmentCardTextAttachment {
+                if att.entry.isPhoto && !(att.entry.localFilePath ?? "").isEmpty {
+                    return 164
+                }
+                return 74
+            }
+            return 74
+        }()
+        let w = min(max(fitting.width > 40 ? fitting.width : 290, 260), 340)
+        let h = min(max(fitting.height > 40 ? fitting.height : fallbackHeight, 68), 260)
+        return CGRect(x: 0, y: 0, width: w, height: h)
+    }
+}
+
+// MARK: - Selectable Multi-Bubble NSTextView
+
+private final class CraftBubbleNSTextView: NSTextView {
+    override func copy(_ sender: Any?) {
+        let ranges = selectedRanges.map(\.rangeValue).filter { $0.length > 0 }
+        guard !ranges.isEmpty else {
+            super.copy(sender)
+            return
+        }
+        let full = attributedString()
+        var parts: [String] = []
+
+        for range in ranges {
+            guard range.location + range.length <= full.length else { continue }
+            let sub = full.attributedSubstring(from: range)
+            var out = ""
+            let raw = sub.string as NSString
+            var idx = 0
+            while idx < raw.length {
+                let code = raw.character(at: idx)
+                if code == 0xFFFC {
+                    if let fallback = sub.attribute(.craftAttachmentCopyText, at: idx, effectiveRange: nil) as? String,
+                       !fallback.isEmpty {
+                        out += fallback
+                    }
+                } else if code == 0x2028 {
+                    out += "\n"
+                } else {
+                    out += raw.substring(with: NSRange(location: idx, length: 1))
+                }
+                idx += 1
+            }
+            let normalized = out
+                .replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !normalized.isEmpty {
+                parts.append(normalized)
+            }
+        }
+
+        let finalString = parts.joined(separator: "\n\n")
+        guard !finalString.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(finalString, forType: .string)
+    }
+}
+
+// MARK: - SwiftUI Bridge
+
+struct BubbleFeedView: NSViewRepresentable {
+    @ObservedObject var inbox: InboxStore
+    let room: Room
+    let entries: [Entry]
+    let highlightedId: String?
+    let jumpNonce: Int
+    let scrollToBottomNonce: Int
+    let onJumpToMessage: (String) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        AttachmentCardViewProvider.ensureRegistered()
+
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.drawsBackground = true
+        scroll.backgroundColor = NSColor(CraftTheme.chatBg)
+        scroll.borderType = .noBorder
+
+        let textView = CraftBubbleNSTextView(usingTextLayoutManager: true)
+        textView.delegate = context.coordinator
+        textView.textLayoutManager?.delegate = context.coordinator
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isRichText = true
+        textView.drawsBackground = true
+        textView.backgroundColor = NSColor(CraftTheme.chatBg)
+        textView.textContainerInset = NSSize(width: 8, height: 14)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.linkTextAttributes = [
+            .foregroundColor: NSColor(CraftTheme.accent),
+            .cursor: NSCursor.pointingHand
+        ]
+
+        scroll.documentView = textView
+        context.coordinator.scrollView = scroll
+        context.coordinator.textView = textView
+        context.coordinator.observeResize(scroll: scroll)
+        context.coordinator.syncContent(parent: self, forceLayout: true)
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.syncContent(parent: self, forceLayout: false)
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate, NSTextLayoutManagerDelegate {
+        var parent: BubbleFeedView
+        weak var scrollView: NSScrollView?
+        fileprivate weak var textView: CraftBubbleNSTextView?
+
+        private var lastFingerprint = ""
+        private var lastRoomId = ""
+        private var lastLastEntryId = ""
+        private var lastWidth: CGFloat = 0
+        private var lastJumpNonce = -1
+        private var lastScrollBottomNonce = 0
+        private var messageRanges: [String: NSRange] = [:]
+        private var resizeObserver: NSObjectProtocol?
+
+        init(_ parent: BubbleFeedView) {
+            self.parent = parent
+        }
+
+        deinit {
+            if let resizeObserver {
+                NotificationCenter.default.removeObserver(resizeObserver)
+            }
+        }
+
+        func observeResize(scroll: NSScrollView) {
+            scroll.postsFrameChangedNotifications = true
+            resizeObserver = NotificationCenter.default.addObserver(
+                forName: NSView.frameDidChangeNotification,
+                object: scroll,
+                queue: .main
+            ) { [weak self] _ in
+                guard let self else { return }
+                let w = scroll.contentSize.width
+                if abs(w - self.lastWidth) > 8 {
+                    self.lastWidth = w
+                    self.syncContent(parent: self.parent, forceLayout: true)
+                }
+            }
+        }
+
+        // TextKit 2 custom bubble fragment provider
+        func textLayoutManager(
+            _ textLayoutManager: NSTextLayoutManager,
+            textLayoutFragmentFor location: any NSTextLocation,
+            in textElement: NSTextElement
+        ) -> NSTextLayoutFragment {
+            if let para = textElement as? NSTextParagraph,
+               para.attributedString.length > 0,
+               let attr = para.attributedString.attribute(.craftBubbleStyle, at: 0, effectiveRange: nil) as? CraftBubbleStyleAttr {
+                return CraftBubbleLayoutFragment(
+                    textElement: textElement,
+                    range: textElement.elementRange,
+                    kind: attr.kind
+                )
+            }
+            return NSTextLayoutFragment(textElement: textElement, range: textElement.elementRange)
+        }
+
+        // Clickable reply-quote jump
+        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+            let url: URL?
+            if let u = link as? URL {
+                url = u
+            } else if let s = link as? String {
+                url = URL(string: s)
+            } else {
+                url = nil
+            }
+            if let url, url.scheme == "kakao-quote" {
+                let targetId = url.host ?? url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                if !targetId.isEmpty {
+                    parent.onJumpToMessage(targetId)
+                    return true
+                }
+            }
+            return false
+        }
+
+        func syncContent(parent: BubbleFeedView, forceLayout: Bool) {
+            guard let textView, let scrollView else { return }
+            let availableWidth = max(460, scrollView.contentSize.width - 16)
+            if lastWidth == 0 { lastWidth = availableWidth }
+
+            let fingerprint = makeFingerprint(entries: parent.entries, highlightedId: parent.highlightedId, width: Int(availableWidth / 8))
+            let roomChanged = lastRoomId != parent.room.id
+            let newLastId = parent.entries.last?.id ?? ""
+            let latestChanged = lastLastEntryId != newLastId
+
+            if forceLayout || fingerprint != lastFingerprint {
+                let wasNearBottom = isNearBottom(scrollView)
+                let savedOrigin = scrollView.contentView.bounds.origin
+
+                let (attrStr, ranges) = buildAttributedTranscript(
+                    inbox: parent.inbox,
+                    room: parent.room,
+                    entries: parent.entries,
+                    highlightedId: parent.highlightedId,
+                    availableWidth: availableWidth
+                )
+                self.messageRanges = ranges
+                textView.textStorage?.setAttributedString(attrStr)
+                lastFingerprint = fingerprint
+
+                if roomChanged || (latestChanged && wasNearBottom && parent.highlightedId == nil) {
+                    DispatchQueue.main.async { [weak textView] in
+                        textView?.scrollToEndOfDocument(nil)
+                    }
+                } else if !roomChanged {
+                    DispatchQueue.main.async { [weak scrollView] in
+                        scrollView?.contentView.scroll(to: savedOrigin)
+                        scrollView?.reflectScrolledClipView(scrollView?.contentView ?? NSClipView())
+                    }
+                }
+            }
+
+            if parent.jumpNonce != lastJumpNonce, let targetId = parent.highlightedId, let range = messageRanges[targetId] {
+                lastJumpNonce = parent.jumpNonce
+                DispatchQueue.main.async { [weak textView] in
+                    textView?.scrollRangeToVisible(range)
+                }
+            } else {
+                lastJumpNonce = parent.jumpNonce
+            }
+
+            if parent.scrollToBottomNonce != lastScrollBottomNonce {
+                lastScrollBottomNonce = parent.scrollToBottomNonce
+                DispatchQueue.main.async { [weak textView] in
+                    textView?.scrollToEndOfDocument(nil)
+                }
+            }
+
+            lastRoomId = parent.room.id
+            lastLastEntryId = newLastId
+        }
+
+        private func isNearBottom(_ scroll: NSScrollView) -> Bool {
+            guard let doc = scroll.documentView else { return true }
+            let visibleBottom = scroll.contentView.bounds.maxY
+            return doc.bounds.height - visibleBottom < 120
+        }
+
+        private func makeFingerprint(entries: [Entry], highlightedId: String?, width: Int) -> String {
+            var h = "\(parent.room.id)|\(width)|\(highlightedId ?? "")|\(entries.count)"
+            if let last = entries.last {
+                h += "|\(last.id)|\(last.localFilePath ?? "")"
+            }
+            for e in entries where e.hasMedia || e.is_deleted == true || e.is_edited == true {
+                h += "|\(e.id):\(e.localFilePath ?? ""):\(e.is_deleted == true ? 1 : 0):\(e.is_edited == true ? 1 : 0)"
+            }
+            return h
+        }
+    }
+}
+
+// MARK: - Attributed Transcript Builder
+
+private func buildAttributedTranscript(
+    inbox: InboxStore,
+    room: Room,
+    entries: [Entry],
+    highlightedId: String?,
+    availableWidth: CGFloat
+) -> (NSAttributedString, [String: NSRange]) {
+    let result = NSMutableAttributedString()
+    var messageRanges: [String: NSRange] = [:]
+
+    let maxBubbleWidth = max(240, min(availableWidth * 0.68, 660))
+    let bodyFont = NSFont.systemFont(ofSize: 13)
+    let senderFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
+    let timeFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+    let metaFont = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+    let quoteFont = NSFont.systemFont(ofSize: 11.5)
+    let dateFont = NSFont.systemFont(ofSize: 11, weight: .medium)
+    let sysFont = NSFont.systemFont(ofSize: 11)
+
+    for (index, entry) in entries.enumerated() {
+        let prev = index > 0 ? entries[index - 1] : nil
+        let showDate = prev == nil || prev?.dateKey != entry.dateKey
+        let showSender = !entry.is_from_me && entry.type != "system" &&
+            (prev == nil || prev?.senderDisplay != entry.senderDisplay || prev?.is_from_me != entry.is_from_me || showDate)
+
+        if showDate {
+            let p = NSMutableParagraphStyle()
+            p.alignment = .center
+            p.paragraphSpacingBefore = index == 0 ? 6 : 14
+            p.paragraphSpacing = 12
+            let pill = NSAttributedString(
+                string: "\(entry.displayDateLabel)\n",
+                attributes: [
+                    .font: dateFont,
+                    .foregroundColor: NSColor(CraftTheme.textSecondary),
+                    .paragraphStyle: p,
+                    .craftBubbleStyle: CraftBubbleStyleAttr(.datePill)
+                ]
+            )
+            result.append(pill)
+        }
+
+        if entry.type == "system" {
+            let p = NSMutableParagraphStyle()
+            p.alignment = .center
+            p.paragraphSpacingBefore = 4
+            p.paragraphSpacing = 6
+            let text = entry.text.isEmpty ? "[\(entry.type)]" : entry.text
+            let sysStr = NSAttributedString(
+                string: "\(text)\n",
+                attributes: [
+                    .font: sysFont,
+                    .foregroundColor: NSColor(CraftTheme.textMuted),
+                    .paragraphStyle: p
+                ]
+            )
+            let start = result.length
+            result.append(sysStr)
+            messageRanges[entry.id] = NSRange(location: start, length: sysStr.length)
+            continue
+        }
+
+        if showSender {
+            let p = NSMutableParagraphStyle()
+            p.alignment = .left
+            p.firstLineHeadIndent = 20
+            p.headIndent = 20
+            p.paragraphSpacingBefore = 6
+            p.paragraphSpacing = 4
+            result.append(NSAttributedString(
+                string: "\(entry.senderDisplay)\n",
+                attributes: [
+                    .font: senderFont,
+                    .foregroundColor: NSColor(CraftTheme.textSecondary),
+                    .paragraphStyle: p
+                ]
+            ))
+        }
+
+        // Build single bubble paragraph using \u{2028} for internal line breaks
+        let bubbleContent = NSMutableAttributedString()
+        let textColor = entry.is_from_me ? NSColor(CraftTheme.bubbleOutText) : NSColor(CraftTheme.textPrimary)
+
+        if let quote = entry.reply {
+            let quoteURL = URL(string: "kakao-quote://\(quote.messageId)")!
+            let qSender = quote.senderName ?? "원문"
+            let qText = quote.text.replacingOccurrences(of: "\n", with: " ")
+            let clippedQuote = qText.count > 90 ? String(qText.prefix(89)) + "…" : qText
+            bubbleContent.append(NSAttributedString(
+                string: "↪ \(qSender): \(clippedQuote)\u{2028}",
+                attributes: [
+                    .font: quoteFont,
+                    .foregroundColor: NSColor(CraftTheme.textSecondary),
+                    .link: quoteURL
+                ]
+            ))
+        }
+
+        if entry.is_deleted == true {
+            bubbleContent.append(NSAttributedString(
+                string: "삭제됨 · 원문 보존\u{2028}",
+                attributes: [
+                    .font: metaFont,
+                    .foregroundColor: NSColor(CraftTheme.badgeRed)
+                ]
+            ))
+        }
+        if entry.is_edited == true {
+            bubbleContent.append(NSAttributedString(
+                string: "수정됨\u{2028}",
+                attributes: [
+                    .font: metaFont,
+                    .foregroundColor: NSColor(CraftTheme.textMuted)
+                ]
+            ))
+        }
+
+        let bodyText = (entry.text.isEmpty && !entry.hasMedia) ? "[\(entry.mediaLabel)]" : entry.text
+        if !bodyText.isEmpty {
+            let normalized = bodyText
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\n", with: "\u{2028}")
+            bubbleContent.append(NSAttributedString(
+                string: normalized,
+                attributes: [
+                    .font: bodyFont,
+                    .foregroundColor: textColor
+                ]
+            ))
+        }
+
+        if entry.hasMedia {
+            if bubbleContent.length > 0 {
+                bubbleContent.append(NSAttributedString(
+                    string: "\u{2028}",
+                    attributes: [.font: bodyFont, .foregroundColor: textColor]
+                ))
+            }
+            let att = AttachmentCardTextAttachment(inbox: inbox, room: room, entry: entry)
+            let attCopyNote: String = {
+                if let path = entry.localFilePath, !path.isEmpty {
+                    return "[\(entry.mediaTitle) - \(path)]"
+                }
+                return "[\(entry.mediaTitle)]"
+            }()
+            let attStr = NSMutableAttributedString(attachment: att)
+            attStr.addAttributes([
+                .craftAttachmentCopyText: attCopyNote,
+                .font: bodyFont
+            ], range: NSRange(location: 0, length: attStr.length))
+            bubbleContent.append(attStr)
+        }
+
+        // Measure natural single-line width so outgoing bubbles wrap tightly to the right edge
+        let measured = bubbleContent.boundingRect(
+            with: NSSize(width: maxBubbleWidth, height: 10_000),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]
+        )
+        let minMediaWidth: CGFloat = entry.hasMedia ? 290 : 0
+        let contentWidth = min(maxBubbleWidth, max(max(ceil(measured.width) + 4, minMediaWidth), 36))
+
+        let p = NSMutableParagraphStyle()
+        p.lineSpacing = 3
+        p.paragraphSpacingBefore = showSender ? 3 : 6
+        p.paragraphSpacing = 3
+        if entry.is_from_me {
+            let leftMargin = max(64, availableWidth - contentWidth - 26)
+            p.firstLineHeadIndent = leftMargin
+            p.headIndent = leftMargin
+            p.tailIndent = -26
+            p.alignment = .left
+        } else {
+            p.firstLineHeadIndent = 24
+            p.headIndent = 24
+            p.tailIndent = -max(64, availableWidth - contentWidth - 24)
+            p.alignment = .left
+        }
+
+        let isHighlighted = highlightedId == entry.id
+        let bubbleKind: CraftBubbleKind = entry.is_from_me
+            ? .outgoing(highlighted: isHighlighted)
+            : .incoming(highlighted: isHighlighted)
+
+        bubbleContent.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont]))
+        bubbleContent.addAttributes([
+            .paragraphStyle: p,
+            .craftBubbleStyle: CraftBubbleStyleAttr(bubbleKind)
+        ], range: NSRange(location: 0, length: bubbleContent.length))
+
+        let startLoc = result.length
+        result.append(bubbleContent)
+
+        // Subtle timestamp line right below the bubble
+        let tp = NSMutableParagraphStyle()
+        tp.paragraphSpacingBefore = 3
+        tp.paragraphSpacing = 10
+        if entry.is_from_me {
+            tp.alignment = .right
+            tp.tailIndent = -14
+        } else {
+            tp.alignment = .left
+            tp.firstLineHeadIndent = 14
+            tp.headIndent = 14
+        }
+        result.append(NSAttributedString(
+            string: "\(entry.displayTime)\n",
+            attributes: [
+                .font: timeFont,
+                .foregroundColor: NSColor(CraftTheme.textMuted),
+                .paragraphStyle: tp
+            ]
+        ))
+
+        messageRanges[entry.id] = NSRange(location: startLoc, length: result.length - startLoc)
+    }
+
+    return (result, messageRanges)
+}

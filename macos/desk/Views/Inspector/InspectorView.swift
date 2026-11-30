@@ -1,189 +1,221 @@
 import SwiftUI
 import AppKit
 
-// 우측 패널: 할 일 체크리스트 + 메모만 남긴 단순 버전
 struct InspectorView: View {
     @ObservedObject var inbox: InboxStore
     let room: Room
 
-    // 할 일 상태 (변경 시 자동 저장)
+    // Work state (preserves server metadata fields, edits checklist only)
     @State private var work = ChatWork()
     @State private var ready = false
-    @State private var dirty = false
+    @State private var workBusy = false
     @State private var workNotice = ""
     @State private var newItemTitle = ""
-    @State private var workSaveTask: Task<Void, Never>?
 
-    // 원문 연결 팝오버
+    // Source link picker popover
     @State private var sourceTargetId: String?
     @State private var sourceQuery = ""
     @State private var sourceHits: [SearchHit] = []
     @State private var sourceSearching = false
 
-    // 메모 상태
+    // Memo state
     @State private var memo = ""
     @State private var memoLoaded = false
     @State private var memoSavedLabel = ""
     @State private var memoTask: Task<Void, Never>?
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 12) {
-                // Checklist Card
-            VStack(alignment: .leading, spacing: 9) {
-                HStack {
-                    Text("할 일 체크리스트")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(CraftTheme.textSecondary)
-                    Spacer()
-                    if !workNotice.isEmpty {
-                        Text(workNotice)
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundColor(workNotice == "저장됨" ? CraftTheme.badgeGreenText : CraftTheme.textMuted)
-                    }
-                    let doneCount = work.items.filter(\.done).lengthCompat
-                    Text("\(doneCount)/\(work.items.count)")
-                        .font(.system(size: 11).monospacedDigit())
-                        .foregroundColor(CraftTheme.textMuted)
+        VStack(spacing: 0) {
+            HStack {
+                Text("할 일 · 메모")
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundColor(CraftTheme.textPrimary)
+                Spacer()
+                Button {
+                    Task { await loadRoomInspector() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
                 }
-
-                if work.items.isEmpty {
-                    Text("등록된 할 일이 없어요.")
-                        .font(.system(size: 11.5))
-                        .foregroundColor(CraftTheme.textMuted)
-                        .padding(.vertical, 4)
-                } else {
-                    VStack(spacing: 0) {
-                        ForEach($work.items) { $item in
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(alignment: .top, spacing: 7) {
-                                    Toggle("", isOn: Binding(
-                                        get: { item.done },
-                                        set: { item.done = $0; dirty = true }
-                                    ))
-                                    .labelsHidden()
-                                    .toggleStyle(.checkbox)
-                                    .disabled(!inbox.admin)
-
-                                    Text(item.title)
-                                        .font(.system(size: 12))
-                                        .strikethrough(item.done)
-                                        .foregroundColor(item.done ? CraftTheme.textMuted : CraftTheme.textPrimary)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                                    if inbox.admin {
-                                        Button {
-                                            work.items.removeAll { $0.id == item.id }
-                                            dirty = true
-                                        } label: {
-                                            Image(systemName: "trash")
-                                                .font(.system(size: 10.5))
-                                                .foregroundColor(CraftTheme.textMuted)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-
-                                HStack(spacing: 8) {
-                                    if let srcId = item.sourceId, !srcId.isEmpty {
-                                        Button("원문 보기 ↗") {
-                                            let nonce = (inbox.jumpTarget?.nonce ?? 0) + 1
-                                            inbox.jumpTarget = (room.id, srcId, nonce)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundColor(CraftTheme.accent)
-                                    }
-                                    if inbox.admin {
-                                        Button(item.sourceId == nil ? "원문 연결" : "변경") {
-                                            sourceTargetId = item.id
-                                            sourceQuery = ""
-                                            sourceHits = []
-                                        }
-                                        .buttonStyle(.plain)
-                                        .font(.system(size: 10.5))
-                                        .foregroundColor(CraftTheme.textSecondary)
-                                        .popover(isPresented: Binding(
-                                            get: { sourceTargetId == item.id },
-                                            set: { if !$0 { sourceTargetId = nil } }
-                                        )) {
-                                            sourcePickerPopover(for: item.id)
-                                        }
-                                        if item.sourceId != nil {
-                                            Button("해제") {
-                                                item.sourceId = nil
-                                                dirty = true
-                                            }
-                                            .buttonStyle(.plain)
-                                            .font(.system(size: 10.5))
-                                            .foregroundColor(CraftTheme.textMuted)
-                                        }
-                                    }
-                                }
-                                .padding(.leading, 22)
-                            }
-                            .padding(.vertical, 6)
-                            Divider().overlay(CraftTheme.border)
-                        }
-                    }
-                }
-
-                if inbox.admin {
-                    HStack(spacing: 6) {
-                        TextField("+ 새 할 일 추가", text: $newItemTitle)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 11.5))
-                            .padding(.horizontal, 8)
-                            .frame(height: 28)
-                            .background(CraftTheme.chatBg, in: RoundedRectangle(cornerRadius: 6))
-                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(CraftTheme.border, lineWidth: 1))
-                            .onSubmit { addTodoItem() }
-
-                        Button("추가") { addTodoItem() }
-                            .buttonStyle(CraftPrimaryButtonStyle())
-                            .disabled(newItemTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                }
+                .buttonStyle(CraftIconButtonStyle())
+                .help("할 일 · 메모 새로고침")
             }
-            .craftCard()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
 
-            // 메모 카드 (1초 자동저장)
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("메모")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(CraftTheme.textSecondary)
-                    Spacer()
-                    Text(memoSavedLabel.isEmpty ? "1초 자동저장" : memoSavedLabel)
-                        .font(.system(size: 10.5))
-                        .foregroundColor(memoSavedLabel == "저장됨" ? CraftTheme.badgeGreenText : CraftTheme.textMuted)
+            Divider().overlay(CraftTheme.border)
+
+            ScrollView {
+                VStack(spacing: 12) {
+                    checklistCard
+                    memoCard
                 }
-
-                TextEditor(text: $memo)
-                    .font(.system(size: 12))
-                    .scrollContentBackground(.hidden)
-                    .padding(6)
-                    .frame(minHeight: 82)
-                    .background(CraftTheme.chatBg, in: RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(CraftTheme.border, lineWidth: 1))
-                    .disabled(!memoLoaded || !inbox.admin)
-                    .onChange(of: memo) { value in
-                        guard memoLoaded, inbox.admin else { return }
-                        scheduleMemoSave(value)
-                    }
+                .padding(12)
             }
-            .craftCard()
-            }
-            .padding(12)
         }
         .background(CraftTheme.inspectorBg)
         .task(id: room.id) {
             await loadRoomInspector()
         }
-        .onChange(of: work.items) { _ in
-            guard dirty, ready, inbox.admin else { return }
-            scheduleWorkSave()
+    }
+
+    // MARK: - Checklist Card
+
+    private var checklistCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text("할 일 체크리스트")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(CraftTheme.textSecondary)
+                Spacer()
+                if !workNotice.isEmpty {
+                    Text(workNotice)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(workNotice.contains("실패") || workNotice.contains("오류") ? CraftTheme.badgeRed : CraftTheme.badgeGreenText)
+                }
+                let doneCount = work.items.filter(\.done).count
+                Text("\(doneCount)/\(work.items.count)")
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundColor(CraftTheme.textMuted)
+            }
+
+            if !ready {
+                Text("불러오는 중…")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(CraftTheme.textMuted)
+                    .padding(.vertical, 4)
+            } else if work.items.isEmpty {
+                Text("등록된 할 일이 없어요.")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(CraftTheme.textMuted)
+                    .padding(.vertical, 4)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach($work.items) { $item in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .top, spacing: 7) {
+                                Toggle("", isOn: Binding(
+                                    get: { item.done },
+                                    set: { newValue in
+                                        item.done = newValue
+                                        Task { await saveWork() }
+                                    }
+                                ))
+                                .labelsHidden()
+                                .toggleStyle(.checkbox)
+                                .disabled(!inbox.admin || workBusy)
+
+                                Text(item.title)
+                                    .font(.system(size: 12))
+                                    .strikethrough(item.done)
+                                    .foregroundColor(item.done ? CraftTheme.textMuted : CraftTheme.textPrimary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                                if inbox.admin {
+                                    Button {
+                                        work.items.removeAll { $0.id == item.id }
+                                        Task { await saveWork() }
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.system(size: 10.5))
+                                            .foregroundColor(CraftTheme.textMuted)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(workBusy)
+                                }
+                            }
+
+                            HStack(spacing: 8) {
+                                if let srcId = item.sourceId, !srcId.isEmpty {
+                                    Button("원문 보기 ↗") {
+                                        let nonce = (inbox.jumpTarget?.nonce ?? 0) + 1
+                                        inbox.jumpTarget = (room.id, srcId, nonce)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundColor(CraftTheme.accent)
+                                }
+                                if inbox.admin {
+                                    Button(item.sourceId == nil ? "원문 연결" : "변경") {
+                                        sourceTargetId = item.id
+                                        sourceQuery = ""
+                                        sourceHits = []
+                                    }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 10.5))
+                                    .foregroundColor(CraftTheme.textSecondary)
+                                    .popover(isPresented: Binding(
+                                        get: { sourceTargetId == item.id },
+                                        set: { if !$0 { sourceTargetId = nil } }
+                                    )) {
+                                        sourcePickerPopover(for: item.id)
+                                    }
+                                    if item.sourceId != nil {
+                                        Button("해제") {
+                                            item.sourceId = nil
+                                            Task { await saveWork() }
+                                        }
+                                        .buttonStyle(.plain)
+                                        .font(.system(size: 10.5))
+                                        .foregroundColor(CraftTheme.textMuted)
+                                    }
+                                }
+                            }
+                            .padding(.leading, 22)
+                        }
+                        .padding(.vertical, 6)
+                        Divider().overlay(CraftTheme.border)
+                    }
+                }
+            }
+
+            if inbox.admin {
+                HStack(spacing: 6) {
+                    TextField("+ 새 할 일 추가", text: $newItemTitle)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11.5))
+                        .padding(.horizontal, 8)
+                        .frame(height: 28)
+                        .background(CraftTheme.chatBg, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(CraftTheme.border, lineWidth: 1))
+                        .onSubmit { addTodoItem() }
+
+                    Button("추가") { addTodoItem() }
+                        .buttonStyle(CraftPrimaryButtonStyle())
+                        .disabled(!ready || workBusy || newItemTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
         }
+        .craftCard()
+    }
+
+    // MARK: - Memo Card
+
+    private var memoCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("고객 메모")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(CraftTheme.textSecondary)
+                Spacer()
+                Text(memoSavedLabel.isEmpty ? "1초 자동저장" : memoSavedLabel)
+                    .font(.system(size: 10.5))
+                    .foregroundColor(memoSavedLabel == "저장됨" ? CraftTheme.badgeGreenText : CraftTheme.textMuted)
+            }
+
+            TextEditor(text: $memo)
+                .font(.system(size: 12))
+                .scrollContentBackground(.hidden)
+                .padding(6)
+                .frame(minHeight: 180)
+                .background(CraftTheme.chatBg, in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(CraftTheme.border, lineWidth: 1))
+                .disabled(!memoLoaded || !inbox.admin)
+                .onChange(of: memo) { value in
+                    guard memoLoaded, inbox.admin else { return }
+                    scheduleMemoSave(value)
+                }
+        }
+        .craftCard()
     }
 
     private func sourcePickerPopover(for itemId: String) -> some View {
@@ -248,12 +280,10 @@ struct InspectorView: View {
         .frame(width: 320)
     }
 
-    // MARK: - Helpers & API Calls
+    // MARK: - API Calls
 
     private func loadRoomInspector() async {
-        workSaveTask?.cancel()
         ready = false
-        dirty = false
         workNotice = ""
         memoLoaded = false
         memoSavedLabel = ""
@@ -272,57 +302,42 @@ struct InspectorView: View {
             memo = m.content ?? ""
             memoLoaded = true
         } catch {
-            if !Task.isCancelled { workNotice = error.localizedDescription }
-        }
-    }
-
-    // 할 일 변경 후 0.8초 뒤 자동 저장 (담당자·날짜 등 다른 필드는 서버 값 그대로 보냄)
-    private func scheduleWorkSave() {
-        workSaveTask?.cancel()
-        workNotice = "저장 대기…"
-        workSaveTask = Task {
-            try? await Task.sleep(nanoseconds: 800_000_000)
-            if Task.isCancelled { return }
-            await saveWork()
+            if !Task.isCancelled { workNotice = "불러오기 실패" }
         }
     }
 
     private func saveWork() async {
-        let sentItems = work.items
+        guard ready else { return }
+        workBusy = true
+        workNotice = "저장 중…"
+        defer { workBusy = false }
         do {
             var payload = try JSONSerialization.jsonObject(with: JSONEncoder().encode(work)) as! [String: Any]
-            payload["items"] = sentItems.map {
+            payload["items"] = work.items.map {
                 ["id": $0.id, "title": $0.title, "done": $0.done, "sourceId": $0.sourceId as Any] as [String: Any]
             }
             let data = try await inbox.request("/api/work", body: ["chatId": room.id, "work": payload])
             let resp = try JSONDecoder().decode(WorkResponse.self, from: data)
-            if Task.isCancelled { return }
-            if work.items == sentItems {
-                // 저장 중 추가 변경이 없으면 서버 값으로 맞춤
-                dirty = false
-                work = resp.work
-            } else {
-                // 저장 중 또 바뀌었으면 revision만 받고 다음 자동 저장에 맡김
-                work.revision = resp.work.revision
-            }
+            work = resp.work
             workNotice = "저장됨"
         } catch {
-            if !Task.isCancelled { workNotice = error.localizedDescription }
+            workNotice = "저장 실패"
+            inbox.showToast(error.localizedDescription)
         }
     }
 
     private func addTodoItem() {
         let trimmed = newItemTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty, ready, !workBusy else { return }
         work.items.append(WorkItem(id: UUID().uuidString, title: trimmed, done: false, sourceId: nil))
         newItemTitle = ""
-        dirty = true
+        Task { await saveWork() }
     }
 
     private func assignSource(itemId: String, messageId: String) {
         if let idx = work.items.firstIndex(where: { $0.id == itemId }) {
             work.items[idx].sourceId = messageId
-            dirty = true
+            Task { await saveWork() }
         }
         sourceTargetId = nil
     }
@@ -338,7 +353,7 @@ struct InspectorView: View {
                 _ = try await inbox.request("/api/memo", body: ["chatId": roomId, "content": text])
                 if !Task.isCancelled { memoSavedLabel = "저장됨" }
             } catch {
-                if !Task.isCancelled { memoSavedLabel = error.localizedDescription }
+                if !Task.isCancelled { memoSavedLabel = "저장 실패" }
             }
         }
     }
@@ -355,8 +370,4 @@ struct InspectorView: View {
             sourceHits = resp.messages
         }
     }
-}
-
-private extension Array {
-    var lengthCompat: Int { count }
 }

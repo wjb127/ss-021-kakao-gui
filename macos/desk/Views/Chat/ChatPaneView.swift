@@ -20,6 +20,8 @@ struct ChatPaneView: View {
     @State private var searchError = ""
     @State private var searchTask: Task<Void, Never>?
     @State private var highlightedId: String?
+    @State private var jumpNonce = 0
+    @State private var scrollToBottomNonce = 0
 
     private var sortedEntries: [Entry] {
         inbox.entries.sorted { ($0.timestamp, $0.id) < ($1.timestamp, $1.id) }
@@ -301,209 +303,80 @@ struct ChatPaneView: View {
     // MARK: - Bubble Feed
 
     private var bubbleFeed: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 8) {
-                    if inbox.hasMore {
-                        Button("이전 대화 300개 더 불러오기") {
-                            Task { await inbox.read(room.id, older: true) }
-                        }
-                        .buttonStyle(CraftSecondaryButtonStyle())
-                        .padding(.top, 8)
+        VStack(spacing: 0) {
+            if inbox.hasMore {
+                HStack {
+                    Spacer()
+                    Button("이전 대화 300개 더 불러오기") {
+                        Task { await inbox.read(room.id, older: true) }
                     }
-
-                    if inbox.messagesLoading && sortedEntries.isEmpty {
-                        ProgressView("메시지를 불러오는 중…")
-                            .padding(.vertical, 48)
-                    } else if sortedEntries.isEmpty {
-                        Text("표시할 메시지가 없습니다")
-                            .font(.system(size: 13))
-                            .foregroundColor(CraftTheme.textMuted)
-                            .padding(.vertical, 48)
-                    } else {
-                        let list = sortedEntries
-                        ForEach(Array(list.enumerated()), id: \.element.id) { index, entry in
-                            let prev = index > 0 ? list[index - 1] : nil
-                            let showDate = prev == nil || prev?.dateKey != entry.dateKey
-                            let showSender = !entry.is_from_me && entry.type != "system" &&
-                                (prev == nil || prev?.senderDisplay != entry.senderDisplay || prev?.is_from_me != entry.is_from_me || showDate)
-
-                            if showDate {
-                                Text(entry.displayDateLabel)
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundColor(CraftTheme.textSecondary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 4)
-                                    .background(CraftTheme.surfaceMuted, in: Capsule())
-                                    .overlay(Capsule().stroke(CraftTheme.border, lineWidth: 1))
-                                    .padding(.vertical, 6)
-                            }
-
-                            if entry.type == "system" {
-                                Text(entry.text.isEmpty ? "[\(entry.type)]" : entry.text)
-                                    .font(.system(size: 11))
-                                    .foregroundColor(CraftTheme.textMuted)
-                                    .padding(.vertical, 2)
-                                    .id(entry.id)
-                            } else {
-                                messageRow(entry, showSender: showSender, proxy: proxy)
-                                    .id(entry.id)
-                            }
-                        }
-                    }
+                    .buttonStyle(CraftSecondaryButtonStyle(compact: true))
+                    Spacer()
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 14)
+                .padding(.vertical, 7)
+                .background(CraftTheme.chatBg)
+                Divider().overlay(CraftTheme.border)
             }
-            .background(CraftTheme.chatBg)
-            .onChange(of: sortedEntries.last?.id) { lastId in
-                guard highlightedId == nil, let lastId else { return }
-                proxy.scrollTo(lastId, anchor: .bottom)
-            }
-            .onChange(of: inbox.jumpTarget?.nonce) { _ in
-                guard let target = inbox.jumpTarget, target.roomId == room.id else { return }
-                Task {
-                    let ok = await inbox.loadAround(roomId: room.id, messageId: target.messageId)
-                    if ok {
-                        highlightedId = target.messageId
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            proxy.scrollTo(target.messageId, anchor: .center)
+
+            if inbox.messagesLoading && sortedEntries.isEmpty {
+                ProgressView("메시지를 불러오는 중…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(CraftTheme.chatBg)
+            } else if sortedEntries.isEmpty {
+                Text("표시할 메시지가 없습니다")
+                    .font(.system(size: 13))
+                    .foregroundColor(CraftTheme.textMuted)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(CraftTheme.chatBg)
+            } else {
+                BubbleFeedView(
+                    inbox: inbox,
+                    room: room,
+                    entries: sortedEntries,
+                    highlightedId: highlightedId ?? activeHit?.id,
+                    jumpNonce: jumpNonce,
+                    scrollToBottomNonce: scrollToBottomNonce,
+                    onJumpToMessage: { targetId in
+                        jumpToMessage(targetId)
+                    }
+                )
+                .overlay(alignment: .bottomTrailing) {
+                    if !sortedEntries.isEmpty {
+                        Button {
+                            highlightedId = nil
+                            scrollToBottomNonce += 1
+                        } label: {
+                            Image(systemName: "arrow.down")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(CraftTheme.textPrimary)
+                                .frame(width: 32, height: 32)
+                                .background(CraftTheme.surfaceElevated, in: Circle())
+                                .overlay(Circle().stroke(CraftTheme.borderStrong, lineWidth: 1))
+                                .shadow(color: Color.black.opacity(0.08), radius: 4, y: 2)
                         }
-                    } else {
-                        inbox.showToast("원본 메시지를 찾지 못했습니다")
+                        .buttonStyle(.plain)
+                        .help("최신 메시지로 이동")
+                        .padding(14)
                     }
                 }
             }
-            .overlay(alignment: .bottomTrailing) {
-                if let lastId = sortedEntries.last?.id {
-                    Button {
-                        highlightedId = nil
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            proxy.scrollTo(lastId, anchor: .bottom)
-                        }
-                    } label: {
-                        Image(systemName: "arrow.down")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundColor(CraftTheme.textPrimary)
-                            .frame(width: 32, height: 32)
-                            .background(CraftTheme.surfaceElevated, in: Circle())
-                            .overlay(Circle().stroke(CraftTheme.borderStrong, lineWidth: 1))
-                            .shadow(color: Color.black.opacity(0.08), radius: 4, y: 2)
-                    }
-                    .buttonStyle(.plain)
-                    .help("최신 메시지로 이동")
-                    .padding(14)
-                }
-            }
+        }
+        .onChange(of: inbox.jumpTarget?.nonce) { _ in
+            guard let target = inbox.jumpTarget, target.roomId == room.id else { return }
+            jumpToMessage(target.messageId)
         }
     }
 
-    @ViewBuilder
-    private func messageRow(_ entry: Entry, showSender: Bool, proxy: ScrollViewProxy) -> some View {
-        let isHighlighted = highlightedId == entry.id || activeHit?.id == entry.id
-        VStack(alignment: entry.is_from_me ? .trailing : .leading, spacing: 3) {
-            if showSender {
-                Text(entry.senderDisplay)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(CraftTheme.textSecondary)
-                    .padding(.horizontal, 4)
-                    .padding(.top, 2)
-            }
-
-            HStack(alignment: .bottom, spacing: 6) {
-                if entry.is_from_me {
-                    Spacer(minLength: 90)
-                    Text(entry.displayTime)
-                        .font(.system(size: 10).monospacedDigit())
-                        .foregroundColor(CraftTheme.textMuted)
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    if let quote = entry.reply {
-                        Button {
-                            Task {
-                                let ok = await inbox.loadAround(roomId: room.id, messageId: quote.messageId)
-                                if ok {
-                                    highlightedId = quote.messageId
-                                    withAnimation(.easeInOut(duration: 0.2)) {
-                                        proxy.scrollTo(quote.messageId, anchor: .center)
-                                    }
-                                } else {
-                                    inbox.showToast("원본 메시지를 찾지 못했습니다")
-                                }
-                            }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("↪ \(quote.senderName ?? "원문")")
-                                    .font(.system(size: 11, weight: .semibold))
-                                Text(quote.text)
-                                    .font(.system(size: 11.5))
-                                    .lineLimit(2)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 6)
-                            .background(
-                                entry.is_from_me ? Color(hex: 0x1E3A2F, alpha: 0.08) : CraftTheme.surfaceMuted,
-                                in: RoundedRectangle(cornerRadius: 7)
-                            )
-                            .overlay(alignment: .leading) {
-                                Rectangle()
-                                    .fill(CraftTheme.accent)
-                                    .frame(width: 3)
-                                    .clipShape(RoundedRectangle(cornerRadius: 2))
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundColor(CraftTheme.textSecondary)
-                    }
-
-                    if entry.is_deleted == true {
-                        Text("삭제됨 · 원문 보존")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundColor(CraftTheme.badgeRed)
-                    }
-                    if entry.is_edited == true {
-                        Text("수정됨")
-                            .font(.system(size: 10.5))
-                            .foregroundColor(CraftTheme.textMuted)
-                    }
-
-                    if !entry.text.isEmpty || !entry.hasMedia {
-                        Text(entry.text.isEmpty ? "[\(entry.mediaLabel)]" : entry.text)
-                            .font(.system(size: 13))
-                            .foregroundColor(entry.is_from_me ? CraftTheme.bubbleOutText : CraftTheme.textPrimary)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    if entry.hasMedia {
-                        AttachmentCardView(inbox: inbox, room: room, entry: entry)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(
-                    entry.is_from_me ? CraftTheme.bubbleOut : CraftTheme.bubbleIn,
-                    in: RoundedRectangle(cornerRadius: 12)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .stroke(
-                            isHighlighted ? Color(hex: 0xF59E0B) : (entry.is_from_me ? CraftTheme.bubbleOutBorder : CraftTheme.bubbleInBorder),
-                            lineWidth: isHighlighted ? 2 : 1
-                        )
-                )
-
-                if !entry.is_from_me {
-                    Text(entry.displayTime)
-                        .font(.system(size: 10).monospacedDigit())
-                        .foregroundColor(CraftTheme.textMuted)
-                    Spacer(minLength: 90)
-                }
+    private func jumpToMessage(_ targetId: String) {
+        Task {
+            let ok = await inbox.loadAround(roomId: room.id, messageId: targetId)
+            if ok {
+                highlightedId = targetId
+                jumpNonce += 1
+            } else {
+                inbox.showToast("원본 메시지를 찾지 못했습니다")
             }
         }
-        .frame(maxWidth: .infinity, alignment: entry.is_from_me ? .trailing : .leading)
     }
 
     // MARK: - Actions
