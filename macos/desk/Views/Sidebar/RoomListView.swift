@@ -244,6 +244,13 @@ struct RoomListView: View {
                     } else {
                         ForEach(filteredRooms) { room in
                             roomRow(room)
+                            // 행 사이 얇은 구분선 (마지막 행 아래는 생략)
+                            if room.id != filteredRooms.last?.id {
+                                Rectangle()
+                                    .fill(CraftTheme.border)
+                                    .frame(height: 1)
+                                    .padding(.horizontal, 9)
+                            }
                         }
                     }
                 }

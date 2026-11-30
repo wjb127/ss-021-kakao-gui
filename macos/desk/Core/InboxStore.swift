@@ -253,7 +253,7 @@ final class InboxStore: ObservableObject {
         }
     }
 
-    func read(_ id: String?, older: Bool = false, showSpinner: Bool = false) async {
+    func read(_ id: String?, older: Bool = false, showSpinner: Bool = false, sync: Bool = true) async {
         guard let id, let room = rooms.first(where: { $0.id == id }) else { return }
         if showSpinner && messageCache[id] == nil {
             messagesLoading = true
@@ -272,7 +272,7 @@ final class InboxStore: ObservableObject {
                 cursor = "&" + (parts.percentEncodedQuery ?? "")
             }
             let encodedRoomId = id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? id
-            let path = "/api/messages?paginated=1&limit=300&chatId=\(encodedRoomId)&memberCount=\(room.member_count)\(cursor)"
+            let path = "/api/messages?paginated=1&limit=300&chatId=\(encodedRoomId)&memberCount=\(room.member_count)\(cursor)\(sync ? "" : "&sync=0")"
             let data = try await request(path)
             guard selected == id, !Task.isCancelled else { return }
             let page = try JSONDecoder().decode(MessagePage.self, from: data)
@@ -293,12 +293,36 @@ final class InboxStore: ObservableObject {
             totalMessages = page.total ?? entries.count
             syncPending = page.syncPending ?? false
             loadedRoom = id
+            if !older { scheduleSyncPoll(roomId: id) }
             storeCache(roomId: id, entries: entries, hasMore: hasMore, total: totalMessages)
             issue = ""
         } catch {
             if selected == id && !Task.isCancelled {
                 issue = error.localizedDescription
             }
+        }
+    }
+
+    // 서버가 카카오 원본 동기화를 아직 하는 중이면(syncPending) 2초마다 다시 읽어
+    // 끝난 결과를 받아 온다. 웹(app/page.tsx)과 같은 방식. 이게 없으면 "동기화 중…"이
+    // 다음 수동 새로고침까지 남아 있었다. 최대 30회(약 1분)까지만 확인한다.
+    private var syncPollTask: Task<Void, Never>?
+    private var syncPollRoom: String?
+    private var syncPollCount = 0
+
+    private func scheduleSyncPoll(roomId: String) {
+        guard syncPending else {
+            syncPollTask?.cancel(); syncPollTask = nil; syncPollRoom = nil; syncPollCount = 0
+            return
+        }
+        if syncPollRoom != roomId { syncPollRoom = roomId; syncPollCount = 0 }
+        syncPollCount += 1
+        guard syncPollCount <= 30 else { syncPending = false; return }
+        syncPollTask?.cancel()
+        syncPollTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, let self, self.selected == roomId else { return }
+            await self.read(roomId, sync: false)
         }
     }
 

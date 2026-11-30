@@ -124,7 +124,10 @@ struct ChatPaneView: View {
                 }
                 .font(.system(size: 11.5))
                 .foregroundColor(CraftTheme.textSecondary)
+                .lineLimit(1)
             }
+            // 창이 좁으면 왼쪽 제목·정보가 먼저 줄어들고 오른쪽 버튼 글자는 잘리지 않는다
+            .layoutPriority(0)
 
             Spacer(minLength: 8)
 
@@ -236,6 +239,9 @@ struct ChatPaneView: View {
                     .help("크몽 등 외부 대화 붙여넣기 복원")
                 }
             }
+            // 버튼 묶음은 본래 너비를 유지한다 (좁은 창에서 "전체다…", "일" 처럼 잘리던 문제)
+            .fixedSize(horizontal: true, vertical: false)
+            .layoutPriority(1)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
