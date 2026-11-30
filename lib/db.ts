@@ -6,7 +6,8 @@ import { mkdirSync } from "node:fs";
 import { normalizeKakaoEvents } from "./kakao-events";
 import type { Message } from "./types";
 
-const DATA_DIR = process.env.KAKAOGUI_DATA_DIR || path.join(os.homedir(), ".kakaocli");
+const DATA_DIR =
+  process.env.KAKAOGUI_DATA_DIR || path.join(os.homedir(), ".kakaocli");
 const DB_PATH = path.join(DATA_DIR, "kakao-gui.db");
 
 let _db: Database.Database | null = null;
@@ -18,6 +19,8 @@ export function getDb(): Database.Database {
   _db = new Database(DB_PATH);
   _db.pragma("journal_mode = WAL");
   _db.pragma("busy_timeout = 5000");
+
+  migrateExternalMessagesDedupe(_db);
 
   _db.exec(`
     CREATE TABLE IF NOT EXISTS categories (
@@ -184,13 +187,17 @@ export function getDb(): Database.Database {
     CREATE INDEX IF NOT EXISTS idx_external_threads_status
       ON external_threads(status, last_at DESC);
 
-    -- 외부 알림 메시지 (rec_id = macOS 알림 DB 번호, 중복 저장 방지)
+    -- 외부 알림 메시지
+    -- 중복 판정 = (rec_id, at). rec_id(macOS 알림 DB 번호)는 알림 DB 가 초기화되면
+    -- 다시 작은 수부터 시작해 옛 알림 번호와 겹친다. 번호만으로 막으면 새 알림이 조용히 버려진다
+    -- (Reply Radar 크몽 누락 실측 2026-11-30). 받은 시각까지 같아야 같은 알림으로 본다.
     CREATE TABLE IF NOT EXISTS external_messages (
       id        INTEGER PRIMARY KEY AUTOINCREMENT,
       thread_id INTEGER NOT NULL,
-      rec_id    INTEGER NOT NULL UNIQUE,
+      rec_id    INTEGER NOT NULL,
       body      TEXT NOT NULL,
-      at        TEXT NOT NULL
+      at        TEXT NOT NULL,
+      UNIQUE (rec_id, at)
     );
 
     CREATE INDEX IF NOT EXISTS idx_external_messages_thread
@@ -198,8 +205,11 @@ export function getDb(): Database.Database {
   `);
 
   const messageColumns = new Set(
-    (_db.prepare("PRAGMA table_info(messages)").all() as Array<{ name: string }>)
-      .map((column) => column.name),
+    (
+      _db.prepare("PRAGMA table_info(messages)").all() as Array<{
+        name: string;
+      }>
+    ).map((column) => column.name),
   );
   const missingColumns: Array<[string, string]> = [
     ["is_edited", "INTEGER NOT NULL DEFAULT 0"],
@@ -223,14 +233,20 @@ export function getDb(): Database.Database {
   // 기존 캐시 변환은 한 번만 실행한다. 매 부팅의 전체 메시지 스캔은
   // launchd 백그라운드 I/O 제한 아래에서 모든 HTTP 응답을 지연시킨다.
   const eventMigrationKey = "migration:kakao-events:v1";
-  if (_db.prepare("SELECT 1 FROM app_settings WHERE key = ?").get(eventMigrationKey)) {
+  if (
+    _db
+      .prepare("SELECT 1 FROM app_settings WHERE key = ?")
+      .get(eventMigrationKey)
+  ) {
     return _db;
   }
-  const eventChatRows = _db.prepare(
-    `SELECT DISTINCT chat_id FROM messages
+  const eventChatRows = _db
+    .prepare(
+      `SELECT DISTINCT chat_id FROM messages
      WHERE type = 'system' AND json_valid(text)
        AND json_type(text, '$.feedType') IS NOT NULL`,
-  ).all() as Array<{ chat_id: string }>;
+    )
+    .all() as Array<{ chat_id: string }>;
   const selectChatMessages = _db.prepare(
     "SELECT * FROM messages WHERE chat_id = ? ORDER BY timestamp ASC",
   );
@@ -285,10 +301,48 @@ export function getDb(): Database.Database {
         );
       }
     }
-    _db!.prepare("INSERT INTO app_settings (key, value) VALUES (?, ?)")
+    _db!
+      .prepare("INSERT INTO app_settings (key, value) VALUES (?, ?)")
       .run(eventMigrationKey, "done");
   });
   normalizeCached(eventChatRows.map((row) => row.chat_id));
 
   return _db;
+}
+
+/**
+ * external_messages 옛 스키마(rec_id 단독 UNIQUE) → (rec_id, at) UNIQUE 이전.
+ * SQLite 는 UNIQUE 제약을 ALTER 로 못 바꾸므로 옛 표 이름을 바꿔 두고(external_messages_v1),
+ * 새 표를 만든 뒤 행을 옮긴다. 옛 표는 지우지 않는다(DROP 은 사람이 직접).
+ * getDb() 의 CREATE TABLE 보다 먼저 불러야 새 정의로 만들어진다.
+ */
+function migrateExternalMessagesDedupe(db: Database.Database) {
+  const row = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'external_messages'")
+    .get() as { sql: string } | undefined;
+  if (!row || !/rec_id\s+INTEGER\s+NOT\s+NULL\s+UNIQUE/i.test(row.sql)) return;
+  const legacyExists = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'external_messages_v1'")
+    .get();
+  if (legacyExists) {
+    console.error("[db] external_messages_v1 이 이미 있어 중복 판정 이전을 건너뜀");
+    return;
+  }
+  db.transaction(() => {
+    db.exec(`
+      DROP INDEX IF EXISTS idx_external_messages_thread;
+      ALTER TABLE external_messages RENAME TO external_messages_v1;
+      CREATE TABLE external_messages (
+        id        INTEGER PRIMARY KEY AUTOINCREMENT,
+        thread_id INTEGER NOT NULL,
+        rec_id    INTEGER NOT NULL,
+        body      TEXT NOT NULL,
+        at        TEXT NOT NULL,
+        UNIQUE (rec_id, at)
+      );
+      INSERT OR IGNORE INTO external_messages (id, thread_id, rec_id, body, at)
+        SELECT id, thread_id, rec_id, body, at FROM external_messages_v1;
+    `);
+  })();
+  console.log("[db] external_messages 중복 판정을 (rec_id, at) 으로 이전함 (옛 표: external_messages_v1)");
 }

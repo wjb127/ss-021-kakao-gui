@@ -953,10 +953,15 @@ function rowToExternalMessage(row: ExternalMessageRow): ExternalMessage {
   };
 }
 
-/** 이미 저장한 알림인지 (rec_id 기준) */
-export function hasExternalMessage(recId: number): boolean {
+/**
+ * 이미 저장한 알림인지 (rec_id + 받은 시각 기준).
+ * rec_id 만 보면 알림 DB 초기화 뒤 번호가 겹친 새 알림을 버린다.
+ */
+export function hasExternalMessage(recId: number, at: string): boolean {
   return Boolean(
-    getDb().prepare("SELECT 1 FROM external_messages WHERE rec_id = ?").get(recId),
+    getDb()
+      .prepare("SELECT 1 FROM external_messages WHERE rec_id = ? AND at = ?")
+      .get(recId, at),
   );
 }
 
@@ -1013,7 +1018,7 @@ export function createExternalThread(input: {
 
 /**
  * 묶음에 메시지 한 건을 넣고 last_at 을 늦은 쪽으로 갱신한다.
- * 같은 rec_id 가 이미 있으면 넣지 않고 false 를 돌려준다.
+ * 같은 (rec_id, at) 가 이미 있으면 넣지 않고 false 를 돌려준다.
  */
 export function appendExternalMessage(input: {
   threadId: number;
@@ -1127,6 +1132,11 @@ export interface ExternalEventInput {
   actionable: boolean;
 }
 
+/** 알림 한 건을 가리키는 키 (rec_id 는 재사용되므로 받은 시각과 묶는다) */
+export function externalEventKey(e: { recId: number; at: string }): string {
+  return `${e.recId}|${e.at}`;
+}
+
 /** 크몽·숨고처럼 대화 ID 가 없는 알림을 한 묶음으로 보는 간격 (레이더 burstGap) */
 export const EXTERNAL_BURST_GAP_SEC = 120;
 
@@ -1134,19 +1144,19 @@ export const EXTERNAL_BURST_GAP_SEC = 120;
  * 수집기 이벤트를 묶음에 넣고 가져오기 커서를 한 트랜잭션으로 갱신한다 (레이더 Store.ingest 규칙).
  * - 카톡 + 방 번호: `kakao:<chatId>` 열린 묶음에 시간 제한 없이 이어 붙인다
  * - 그 밖(크몽·숨고, 방 번호 없는 카톡): 채널 이름 묶음 중 120초 안 + 같은 actionable 묶음에 붙인다
- * - 이미 저장한 rec_id 는 건너뛴다
- * 돌려주는 값: 새로 만든 묶음 id 목록, 실제로 저장한 rec_id 목록
+ * - 이미 저장한 (rec_id, at) 는 건너뛴다
+ * 돌려주는 값: 새로 만든 묶음 id 목록, 실제로 저장한 알림 키 목록 (externalEventKey)
  */
 export function ingestExternalEvents(
   events: ExternalEventInput[],
   cursor: { key: string; value: string },
-): { created: number[]; insertedRecIds: number[] } {
+): { created: number[]; insertedKeys: string[] } {
   const db = getDb();
   const run = db.transaction(() => {
     const created: number[] = [];
-    const insertedRecIds: number[] = [];
+    const insertedKeys: string[] = [];
     for (const event of events) {
-      if (hasExternalMessage(event.recId)) continue;
+      if (hasExternalMessage(event.recId, event.at)) continue;
       const byRoom = event.channel === "kakao" && event.chatId !== null;
       const threadKey = byRoom ? `kakao:${event.chatId}` : event.channel;
       const sinceAt = new Date(
@@ -1170,11 +1180,11 @@ export function ingestExternalEvents(
         created.push(threadId);
       }
       if (appendExternalMessage({ threadId, recId: event.recId, body: event.body, at: event.at })) {
-        insertedRecIds.push(event.recId);
+        insertedKeys.push(externalEventKey(event));
       }
     }
     setSetting(cursor.key, cursor.value);
-    return { created, insertedRecIds };
+    return { created, insertedKeys };
   });
   return run();
 }

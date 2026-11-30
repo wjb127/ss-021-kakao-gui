@@ -37,8 +37,11 @@ final class Collector {
                 counts["baseline"] = 1
                 return counts
             }
-            // 알림 DB 가 초기화되면 번호가 줄어든다
-            var cursor = maxId < last ? maxId : last
+            // 알림 DB 가 초기화되면 번호가 줄어든다. 이때 남아 있는 기록은 전부 초기화 뒤에 온
+            // 새 알림이므로 처음(0)부터 다시 읽는다. maxId 로 맞추면 초기화 뒤 첫 읽기 전까지
+            // 온 알림을 통째로 건너뛴다. 중복은 가져오기 쪽 (rec_id, 받은 시각) 판정이 막는다
+            if maxId < last { log("알림 DB 번호가 줄어 처음부터 다시 읽음 (\(last) → 0)") }
+            var cursor = maxId < last ? 0 : last
             var events: [CollectorEvent] = []
             for record in try source.records(after: cursor, apps: Classifier.watchedApps) {
                 if let event = Classifier.classify(record) {

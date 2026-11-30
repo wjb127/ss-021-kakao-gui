@@ -9,6 +9,7 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  externalEventKey,
   getCategories,
   getExternalThread,
   getSetting,
@@ -90,7 +91,7 @@ function readCollectorEvents(): {
         m: number;
       }
     ).m;
-    // 수집기 DB 를 새로 만들면 id 가 처음부터 다시 시작한다 → 커서를 되돌린다 (중복은 rec_id 로 막힘)
+    // 수집기 DB 를 새로 만들면 id 가 처음부터 다시 시작한다 → 커서를 되돌린다 (중복은 rec_id+받은 시각으로 막힘)
     if (maxId < cursor) {
       console.log(
         `[external] 수집기 DB 번호가 줄어 커서를 처음으로 되돌림 (${cursor} → 0)`,
@@ -179,7 +180,7 @@ export async function importExternalEvents(
   }
   result.imported = events.length;
 
-  const { created, insertedRecIds } = ingestExternalEvents(events, {
+  const { created, insertedKeys } = ingestExternalEvents(events, {
     key: CURSOR_KEY,
     value: String(read.lastId),
   });
@@ -190,9 +191,9 @@ export async function importExternalEvents(
       if (await notifyNewThread(id, now, maxAgeMs)) result.pushed += 1;
     }
     // 이번에 실제로 저장한 알림만 (커서 되돌림 뒤 이미 있던 알림을 다시 알리지 않게)
-    const inserted = new Set(insertedRecIds);
+    const inserted = new Set(insertedKeys);
     result.pushed += await notifyUnclassifiedKakao(
-      events.filter((e) => inserted.has(e.recId)),
+      events.filter((e) => inserted.has(externalEventKey(e))),
       categories,
       now,
       maxAgeMs,
