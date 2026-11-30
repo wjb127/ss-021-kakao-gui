@@ -19,6 +19,9 @@ struct RoomListView: View {
     @State private var unreadOnly = false
     @State private var initializedFilter = false
     @State private var deleteTarget: Room?
+    // 외부 묶음 제목 바꾸기 대상과 입력값
+    @State private var renameTarget: ExternalThread?
+    @State private var renameText = ""
 
     private var filteredExternal: [ExternalThread] {
         inbox.externalThreads.filter { thread in
@@ -284,6 +287,19 @@ struct RoomListView: View {
                 do { try await Task.sleep(nanoseconds: 15_000_000_000) } catch { return }
             }
         }
+        .alert("묶음 제목 바꾸기", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
+            TextField("고객 이름 등", text: $renameText)
+            Button("취소", role: .cancel) { renameTarget = nil }
+            Button("저장") {
+                if let target = renameTarget {
+                    let title = renameText
+                    Task { await inbox.renameExternal(target.id, title: title) }
+                }
+                renameTarget = nil
+            }
+        } message: {
+            Text("크몽 알림에는 보낸 사람이 없어 제목을 직접 달아 구분합니다.")
+        }
         .alert("수동 대화를 삭제할까요?", isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } })) {
             Button("취소", role: .cancel) { deleteTarget = nil }
             Button("삭제", role: .destructive) {
@@ -365,6 +381,10 @@ struct RoomListView: View {
                 }
             } else {
                 Text("합칠 묶음을 먼저 열고, 합쳐 넣을 묶음에서 우클릭")
+            }
+            Button("제목 바꾸기…") {
+                renameText = thread.title
+                renameTarget = thread
             }
             Divider()
             Button("완료") {

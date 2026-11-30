@@ -9,6 +9,7 @@ import {
   listExternalMessages,
   listExternalThreads,
   mergeExternalThreads,
+  renameExternalThread,
   setExternalThreadStatus,
 } from "@/lib/store";
 import type { ExternalChannel, ExternalThreadStatus } from "@/lib/types";
@@ -67,6 +68,7 @@ async function handleGET(req: NextRequest) {
 /**
  * POST /api/external { id, status?: "done" | "open" } — 기본은 완료 처리
  * POST /api/external { action: "merge", targetId, sourceIds: [..] } — 묶음 합치기
+ * POST /api/external { action: "rename", id, title } — 묶음 제목 바꾸기 (고객 이름 등)
  *   (크몽 알림엔 보낸 사람 정보가 없어 한 대화가 쪼개진다. 사람·AI 가 나중에 합치는 용도)
  */
 async function handlePOST(req: NextRequest) {
@@ -76,6 +78,7 @@ async function handlePOST(req: NextRequest) {
     action?: unknown;
     targetId?: unknown;
     sourceIds?: unknown;
+    title?: unknown;
   };
   try {
     body = (await req.json()) as typeof body;
@@ -84,6 +87,25 @@ async function handlePOST(req: NextRequest) {
       { error: "요청 형식을 확인해 주세요." },
       { status: 400 },
     );
+  }
+  if (body.action === "rename") {
+    const id = parseId(body.id);
+    const title = typeof body.title === "string" ? body.title.trim() : "";
+    if (id === null || !title) {
+      return NextResponse.json(
+        { error: "묶음 번호와 제목을 확인해 주세요." },
+        { status: 400 },
+      );
+    }
+    const thread = getExternalThread(id);
+    if (!thread || !CHANNELS.includes(thread.channel)) {
+      return NextResponse.json(
+        { error: "묶음을 찾지 못했어요." },
+        { status: 404 },
+      );
+    }
+    renameExternalThread(id, title);
+    return NextResponse.json({ ok: true, thread: getExternalThread(id) });
   }
   if (body.action === "merge") {
     const targetId = parseId(body.targetId);

@@ -1138,6 +1138,16 @@ export function mergeExternalThreads(
   return run();
 }
 
+/**
+ * 외부 묶음 제목 바꾸기 (예: "크몽 새 메시지" → 고객 이름). 빈 제목은 거부한다.
+ * 크몽 알림엔 보낸 사람이 없어 제목이 전부 같으므로 사람·AI 가 나중에 이름을 단다
+ */
+export function renameExternalThread(id: number, title: string): boolean {
+  const trimmed = title.trim().slice(0, 100);
+  if (!trimmed) return false;
+  return getDb().prepare("UPDATE external_threads SET title = ? WHERE id = ?").run(trimmed, id).changes > 0;
+}
+
 export function markExternalThreadNotified(id: number): void {
   getDb().prepare("UPDATE external_threads SET notified = 1 WHERE id = ?").run(id);
 }

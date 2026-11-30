@@ -549,6 +549,20 @@ final class InboxStore: ObservableObject {
         }
     }
 
+    // 외부 묶음 제목 바꾸기 (POST /api/external action=rename). 고객 이름을 달아 구분하는 용도
+    func renameExternal(_ id: Int, title: String) async {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        do {
+            _ = try await request("/api/external", body: ["action": "rename", "id": id, "title": trimmed])
+            await loadExternal()
+            if selectedExternal == id { await loadExternalDetail(id) }
+            showToast("제목을 바꿨습니다")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
     func sendMessage(roomId: String, text: String) async throws {
         struct SendResp: Decodable { let message: Entry? }
         let data = try await request("/api/send-message", body: ["chatId": roomId, "text": text, "confirmed": true], timeout: 75)
