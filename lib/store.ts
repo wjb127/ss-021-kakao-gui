@@ -1094,6 +1094,50 @@ export function setExternalThreadStatus(
   return result.changes > 0;
 }
 
+/**
+ * 외부 묶음 합치기. sourceIds 묶음의 메시지를 targetId 묶음으로 옮기고, 비게 된 원래 묶음 행을 지운다.
+ * 크몽 알림에는 보낸 사람 정보가 없어 한 대화가 여러 묶음으로 쪼개진다 → 사람(또는 AI)이 나중에 합친다.
+ * - 같은 채널끼리만 합친다 (크몽 + 숨고 섞기 금지)
+ * - 대상 묶음의 first_at/last_at 은 합친 메시지 범위로, actionable 은 하나라도 참이면 참
+ * - 메시지는 지우지 않는다 (thread_id 만 바꾼다). 지우는 건 메시지가 0건이 된 묶음 행뿐
+ * 돌려주는 값: 옮긴 메시지 수. 검증 실패면 오류 문구
+ */
+export function mergeExternalThreads(
+  targetId: number,
+  sourceIds: number[],
+): { moved: number } | { error: string } {
+  const sources = [...new Set(sourceIds)].filter((id) => id !== targetId);
+  if (sources.length === 0) return { error: "합칠 묶음을 골라 주세요." };
+  const target = getExternalThread(targetId);
+  if (!target) return { error: "대상 묶음을 찾지 못했어요." };
+  for (const id of sources) {
+    const source = getExternalThread(id);
+    if (!source) return { error: `묶음 ${id} 을(를) 찾지 못했어요.` };
+    if (source.channel !== target.channel) return { error: "같은 채널 묶음끼리만 합칠 수 있어요." };
+  }
+  const db = getDb();
+  const marks = sources.map(() => "?").join(",");
+  const run = db.transaction(() => {
+    const moved = db
+      .prepare(`UPDATE external_messages SET thread_id = ? WHERE thread_id IN (${marks})`)
+      .run(targetId, ...sources).changes;
+    db.prepare(
+      `UPDATE external_threads SET
+         first_at = MIN(first_at, COALESCE((SELECT MIN(first_at) FROM external_threads WHERE id IN (${marks})), first_at)),
+         last_at  = MAX(last_at,  COALESCE((SELECT MAX(last_at)  FROM external_threads WHERE id IN (${marks})), last_at)),
+         actionable = MAX(actionable, COALESCE((SELECT MAX(actionable) FROM external_threads WHERE id IN (${marks})), 0))
+       WHERE id = ?`,
+    ).run(...sources, ...sources, ...sources, targetId);
+    // 메시지가 모두 옮겨진 원래 묶음 행만 지운다
+    db.prepare(
+      `DELETE FROM external_threads WHERE id IN (${marks})
+         AND NOT EXISTS (SELECT 1 FROM external_messages m WHERE m.thread_id = external_threads.id)`,
+    ).run(...sources);
+    return { moved };
+  });
+  return run();
+}
+
 export function markExternalThreadNotified(id: number): void {
   getDb().prepare("UPDATE external_threads SET notified = 1 WHERE id = ?").run(id);
 }

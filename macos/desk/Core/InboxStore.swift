@@ -534,6 +534,21 @@ final class InboxStore: ObservableObject {
         }
     }
 
+    // 외부 묶음 합치기 (POST /api/external action=merge).
+    // 크몽 알림엔 보낸 사람 정보가 없어 한 대화가 여러 묶음으로 쪼개진다 → 사람이 골라 합친다.
+    // source 묶음의 메시지가 target 으로 옮겨지고 source 는 목록에서 사라진다. 합친 뒤 target 을 연다
+    func mergeExternal(into targetId: Int, from sourceId: Int) async {
+        do {
+            _ = try await request("/api/external", body: ["action": "merge", "targetId": targetId, "sourceIds": [sourceId]])
+            await loadExternal()
+            selectExternal(targetId)
+            await loadExternalDetail(targetId)
+            showToast("묶음을 합쳤습니다")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
     func sendMessage(roomId: String, text: String) async throws {
         struct SendResp: Decodable { let message: Entry? }
         let data = try await request("/api/send-message", body: ["chatId": roomId, "text": text, "confirmed": true], timeout: 75)

@@ -8,6 +8,7 @@ import {
   getExternalThread,
   listExternalMessages,
   listExternalThreads,
+  mergeExternalThreads,
   setExternalThreadStatus,
 } from "@/lib/store";
 import type { ExternalChannel, ExternalThreadStatus } from "@/lib/types";
@@ -63,16 +64,54 @@ async function handleGET(req: NextRequest) {
   return NextResponse.json({ threads });
 }
 
-/** POST /api/external { id, status?: "done" | "open" } — 기본은 완료 처리 */
+/**
+ * POST /api/external { id, status?: "done" | "open" } — 기본은 완료 처리
+ * POST /api/external { action: "merge", targetId, sourceIds: [..] } — 묶음 합치기
+ *   (크몽 알림엔 보낸 사람 정보가 없어 한 대화가 쪼개진다. 사람·AI 가 나중에 합치는 용도)
+ */
 async function handlePOST(req: NextRequest) {
-  let body: { id?: unknown; status?: unknown };
+  let body: {
+    id?: unknown;
+    status?: unknown;
+    action?: unknown;
+    targetId?: unknown;
+    sourceIds?: unknown;
+  };
   try {
-    body = (await req.json()) as { id?: unknown; status?: unknown };
+    body = (await req.json()) as typeof body;
   } catch {
     return NextResponse.json(
       { error: "요청 형식을 확인해 주세요." },
       { status: 400 },
     );
+  }
+  if (body.action === "merge") {
+    const targetId = parseId(body.targetId);
+    const sourceIds = Array.isArray(body.sourceIds)
+      ? body.sourceIds.map(parseId)
+      : [];
+    if (targetId === null || sourceIds.length === 0 || sourceIds.some((v) => v === null)) {
+      return NextResponse.json(
+        { error: "합칠 묶음 번호를 확인해 주세요." },
+        { status: 400 },
+      );
+    }
+    const target = getExternalThread(targetId);
+    if (!target || !CHANNELS.includes(target.channel)) {
+      return NextResponse.json(
+        { error: "묶음을 찾지 못했어요." },
+        { status: 404 },
+      );
+    }
+    const result = mergeExternalThreads(targetId, sourceIds as number[]);
+    if ("error" in result) {
+      return NextResponse.json({ error: result.error }, { status: 400 });
+    }
+    return NextResponse.json({
+      ok: true,
+      moved: result.moved,
+      thread: getExternalThread(targetId),
+    });
   }
   const id = parseId(body.id);
   if (id === null)

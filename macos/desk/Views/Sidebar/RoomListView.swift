@@ -355,6 +355,22 @@ struct RoomListView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            // 지금 열어 둔 묶음(같은 채널)에 이 묶음을 합친다. 열어 둔 묶음이 없거나 자기 자신이면 안내만
+            if let openId = inbox.selectedExternal, openId != thread.id,
+               let open = inbox.externalThreads.first(where: { $0.id == openId }),
+               open.channel == thread.channel {
+                Button("지금 연 묶음에 합치기") {
+                    Task { await inbox.mergeExternal(into: openId, from: thread.id) }
+                }
+            } else {
+                Text("합칠 묶음을 먼저 열고, 합쳐 넣을 묶음에서 우클릭")
+            }
+            Divider()
+            Button("완료") {
+                Task { await inbox.completeExternal(thread.id) }
+            }
+        }
     }
 
     @ViewBuilder
