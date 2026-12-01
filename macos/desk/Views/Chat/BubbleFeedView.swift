@@ -225,6 +225,7 @@ struct BubbleFeedView: NSViewRepresentable {
         context.coordinator.scrollView = scroll
         context.coordinator.textView = textView
         context.coordinator.observeResize(scroll: scroll)
+        context.coordinator.observeScroll(scroll: scroll)
         context.coordinator.observeMedia()
         context.coordinator.syncContent(parent: self, forceLayout: true)
         return scroll
@@ -248,6 +249,9 @@ struct BubbleFeedView: NSViewRepresentable {
         private var lastScrollBottomNonce = 0
         private var messageRanges: [String: NSRange] = [:]
         private var resizeObserver: NSObjectProtocol?
+        private var scrollObserver: NSObjectProtocol?
+        private var pinnedToBottom = true
+        private var isProgrammaticScroll = false
 
         init(_ parent: BubbleFeedView) {
             self.parent = parent
@@ -260,8 +264,23 @@ struct BubbleFeedView: NSViewRepresentable {
             if let resizeObserver {
                 NotificationCenter.default.removeObserver(resizeObserver)
             }
+            if let scrollObserver {
+                NotificationCenter.default.removeObserver(scrollObserver)
+            }
             if let mediaObserver {
                 NotificationCenter.default.removeObserver(mediaObserver)
+            }
+        }
+
+        func observeScroll(scroll: NSScrollView) {
+            scroll.contentView.postsBoundsChangedNotifications = true
+            scrollObserver = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification,
+                object: scroll.contentView,
+                queue: .main
+            ) { [weak self, weak scroll] _ in
+                guard let self, let scroll, !self.isProgrammaticScroll else { return }
+                self.pinnedToBottom = self.isNearBottom(scroll)
             }
         }
 
@@ -273,8 +292,10 @@ struct BubbleFeedView: NSViewRepresentable {
                 guard let self else { return }
                 self.mediaRefresh?.cancel()
                 let work = DispatchWorkItem { [weak self] in
-                    guard let self else { return }
-                    self.syncContent(parent: self.parent, forceLayout: true)
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.syncContent(parent: self.parent, forceLayout: true)
+                    }
                 }
                 self.mediaRefresh = work
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
@@ -292,7 +313,10 @@ struct BubbleFeedView: NSViewRepresentable {
                 let w = scroll.contentSize.width
                 if abs(w - self.lastWidth) > 8 {
                     self.lastWidth = w
-                    self.syncContent(parent: self.parent, forceLayout: true)
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.syncContent(parent: self.parent, forceLayout: true)
+                    }
                 }
             }
         }
@@ -343,6 +367,32 @@ struct BubbleFeedView: NSViewRepresentable {
             return false
         }
 
+        @MainActor private func ensureFullLayout(scrollView: NSScrollView, textView: CraftBubbleNSTextView) {
+            if let tlm = textView.textLayoutManager {
+                tlm.ensureLayout(for: tlm.documentRange)
+                let usage = tlm.usageBoundsForTextContainer
+                let targetHeight = max(
+                    scrollView.contentSize.height,
+                    ceil(usage.maxY) + textView.textContainerInset.height * 2
+                )
+                let targetWidth = max(scrollView.contentSize.width, 1)
+                if abs(textView.frame.height - targetHeight) > 1 || abs(textView.frame.width - targetWidth) > 1 {
+                    textView.setFrameSize(NSSize(width: targetWidth, height: targetHeight))
+                }
+            }
+            textView.layoutSubtreeIfNeeded()
+        }
+
+        @MainActor private func scrollToBottomNow() {
+            guard let textView, let scrollView else { return }
+            isProgrammaticScroll = true
+            defer { isProgrammaticScroll = false }
+            ensureFullLayout(scrollView: scrollView, textView: textView)
+            let maxY = max(0, textView.bounds.height - scrollView.contentSize.height)
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: maxY))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+
         @MainActor func syncContent(parent: BubbleFeedView, forceLayout: Bool) {
             guard let textView, let scrollView else { return }
             let availableWidth = max(460, scrollView.contentSize.width - 16)
@@ -353,9 +403,16 @@ struct BubbleFeedView: NSViewRepresentable {
             let newLastId = parent.entries.last?.id ?? ""
             let latestChanged = lastLastEntryId != newLastId
 
+            if roomChanged {
+                pinnedToBottom = parent.highlightedId == nil
+            }
+
             if forceLayout || fingerprint != lastFingerprint {
-                let wasNearBottom = isNearBottom(scrollView)
+                let shouldPinBottom = (roomChanged && parent.highlightedId == nil)
+                    || (pinnedToBottom && parent.highlightedId == nil)
+                    || (latestChanged && isNearBottom(scrollView) && parent.highlightedId == nil)
                 let savedOrigin = scrollView.contentView.bounds.origin
+                let savedHeight = textView.bounds.height
 
                 let (attrStr, ranges) = buildAttributedTranscript(
                     inbox: parent.inbox,
@@ -368,32 +425,40 @@ struct BubbleFeedView: NSViewRepresentable {
                 textView.textStorage?.setAttributedString(attrStr)
                 lastFingerprint = fingerprint
 
-                if roomChanged || (latestChanged && wasNearBottom && parent.highlightedId == nil) {
-                    DispatchQueue.main.async { [weak textView] in
-                        textView?.scrollToEndOfDocument(nil)
+                if shouldPinBottom {
+                    pinnedToBottom = true
+                    scrollToBottomNow()
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.pinnedToBottom else { return }
+                        self.scrollToBottomNow()
                     }
-                } else if !roomChanged {
-                    DispatchQueue.main.async { [weak scrollView] in
-                        scrollView?.contentView.scroll(to: savedOrigin)
-                        scrollView?.reflectScrolledClipView(scrollView?.contentView ?? NSClipView())
-                    }
+                } else {
+                    isProgrammaticScroll = true
+                    ensureFullLayout(scrollView: scrollView, textView: textView)
+                    let heightDelta = max(0, textView.bounds.height - savedHeight)
+                    let targetY = savedOrigin.y + (latestChanged ? 0 : heightDelta)
+                    let clampedY = min(max(0, targetY), max(0, textView.bounds.height - scrollView.contentSize.height))
+                    scrollView.contentView.scroll(to: NSPoint(x: savedOrigin.x, y: clampedY))
+                    scrollView.reflectScrolledClipView(scrollView.contentView)
+                    isProgrammaticScroll = false
                 }
             }
 
             if parent.jumpNonce != lastJumpNonce, let targetId = parent.highlightedId, let range = messageRanges[targetId] {
                 lastJumpNonce = parent.jumpNonce
-                DispatchQueue.main.async { [weak textView] in
-                    textView?.scrollRangeToVisible(range)
-                }
+                pinnedToBottom = false
+                isProgrammaticScroll = true
+                ensureFullLayout(scrollView: scrollView, textView: textView)
+                textView.scrollRangeToVisible(range)
+                isProgrammaticScroll = false
             } else {
                 lastJumpNonce = parent.jumpNonce
             }
 
             if parent.scrollToBottomNonce != lastScrollBottomNonce {
                 lastScrollBottomNonce = parent.scrollToBottomNonce
-                DispatchQueue.main.async { [weak textView] in
-                    textView?.scrollToEndOfDocument(nil)
-                }
+                pinnedToBottom = true
+                scrollToBottomNow()
             }
 
             lastRoomId = parent.room.id

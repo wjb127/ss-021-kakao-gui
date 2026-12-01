@@ -68,7 +68,7 @@ private struct SelectableTextCanvas: NSViewRepresentable {
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
 
-        let textView = NSTextView()
+        let textView = NSTextView(usingTextLayoutManager: true)
         textView.isEditable = false
         textView.isSelectable = true
         textView.drawsBackground = false
@@ -89,7 +89,22 @@ private struct SelectableTextCanvas: NSViewRepresentable {
         guard let textView = scroll.documentView as? NSTextView else { return }
         if textView.string != text {
             textView.string = text
-            textView.scrollToEndOfDocument(nil)
+            DispatchQueue.main.async { [weak scroll, weak textView] in
+                guard let scroll, let textView else { return }
+                if let tlm = textView.textLayoutManager {
+                    tlm.ensureLayout(for: tlm.documentRange)
+                    let usage = tlm.usageBoundsForTextContainer
+                    let targetHeight = max(
+                        scroll.contentSize.height,
+                        ceil(usage.maxY) + textView.textContainerInset.height * 2
+                    )
+                    textView.setFrameSize(NSSize(width: max(scroll.contentSize.width, 1), height: targetHeight))
+                }
+                textView.layoutSubtreeIfNeeded()
+                let maxY = max(0, textView.bounds.height - scroll.contentSize.height)
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: maxY))
+                scroll.reflectScrolledClipView(scroll.contentView)
+            }
         }
     }
 }
