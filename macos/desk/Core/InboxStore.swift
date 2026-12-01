@@ -1,6 +1,10 @@
 import SwiftUI
 import AppKit
 
+enum ToastStyle: Equatable {
+    case success, error, loading, info
+}
+
 enum CopyTrigger: Equatable {
     case all(UUID)
     case recent(UUID)
@@ -43,6 +47,7 @@ final class InboxStore: ObservableObject {
     @Published var jumpTarget: (roomId: String, messageId: String, nonce: Int)?
     @Published var composerInsertText: String?
     @Published var toastMessage: String?
+    @Published var toastStyle: ToastStyle = .success
     @Published var copyTrigger: CopyTrigger?
 
     private struct CachedRoomMessages {
@@ -69,11 +74,14 @@ final class InboxStore: ObservableObject {
         HTTPCookieStorage.shared.cookies(for: URL(string: "\(baseURL)/")!)?.first { $0.name == "kakao_team_session" }
     }
 
-    func showToast(_ message: String) {
+    func showToast(_ message: String, style: ToastStyle = .success) {
         toastTask?.cancel()
+        toastStyle = style
         toastMessage = message
+        // 진행 중 알림은 결과 알림이 덮을 때까지 남긴다 (최대 60초)
+        let seconds: UInt64 = style == .loading ? 60 : (style == .error ? 3_500 : 2_200)
         toastTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 2_200_000_000)
+            try? await Task.sleep(nanoseconds: style == .loading ? 60_000_000_000 : seconds * 1_000_000)
             if !Task.isCancelled {
                 self?.toastMessage = nil
             }
@@ -343,7 +351,7 @@ final class InboxStore: ObservableObject {
             storeCache(roomId: roomId, entries: entries, hasMore: hasMore, total: max(totalMessages, entries.count))
             return entries.contains(where: { $0.id == messageId })
         } catch {
-            showToast(error.localizedDescription)
+            showToast(error.localizedDescription, style: .error)
             return false
         }
     }
@@ -390,7 +398,7 @@ final class InboxStore: ObservableObject {
             await refresh()
             showToast(category == nil ? "분류 해제됨" : "분류 변경됨")
         } catch {
-            showToast(error.localizedDescription)
+            showToast(error.localizedDescription, style: .error)
         }
     }
 
@@ -418,7 +426,7 @@ final class InboxStore: ObservableObject {
             await refresh()
             showToast("수동 대화를 삭제했습니다")
         } catch {
-            showToast(error.localizedDescription)
+            showToast(error.localizedDescription, style: .error)
         }
     }
 
@@ -436,7 +444,7 @@ final class InboxStore: ObservableObject {
             externalThreads = list.threads
         } catch {
             if !Task.isCancelled {
-                showToast("외부 알림을 불러오지 못했습니다: \(error.localizedDescription)")
+                showToast("외부 알림을 불러오지 못했습니다: \(error.localizedDescription)", style: .error)
             }
         }
     }
@@ -489,7 +497,7 @@ final class InboxStore: ObservableObject {
                 externalDetail = nil
                 await loadExternal()
             } else {
-                showToast("외부 알림을 불러오지 못했습니다: \(error.localizedDescription)")
+                showToast("외부 알림을 불러오지 못했습니다: \(error.localizedDescription)", style: .error)
             }
         }
     }
@@ -531,7 +539,7 @@ final class InboxStore: ObservableObject {
             }
             showToast("완료 처리했습니다")
         } catch {
-            showToast(error.localizedDescription)
+            showToast(error.localizedDescription, style: .error)
         }
     }
 
@@ -546,7 +554,7 @@ final class InboxStore: ObservableObject {
             await loadExternalDetail(targetId)
             showToast("묶음을 합쳤습니다")
         } catch {
-            showToast(error.localizedDescription)
+            showToast(error.localizedDescription, style: .error)
         }
     }
 
@@ -560,7 +568,7 @@ final class InboxStore: ObservableObject {
             if selectedExternal == id { await loadExternalDetail(id) }
             showToast("제목을 바꿨습니다")
         } catch {
-            showToast(error.localizedDescription)
+            showToast(error.localizedDescription, style: .error)
         }
     }
 

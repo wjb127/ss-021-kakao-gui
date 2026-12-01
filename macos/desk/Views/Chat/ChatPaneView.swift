@@ -41,6 +41,34 @@ struct ChatPaneView: View {
             .sorted { $0.timestamp > $1.timestamp }
     }
 
+    /// 화면에 사진이 바로 보이도록 최근 사진 중 아직 안 받은 것
+    private var pendingRecentPhotos: [Entry] {
+        Array(inbox.entries.suffix(30))
+            .filter { $0.isPhoto && ($0.localFilePath ?? "").isEmpty && $0.hasDownloadUrl
+                && !ChatPaneView.autoTried.contains($0.id) }
+    }
+
+    private var autoPhotoKey: String {
+        room.id + "|" + pendingRecentPhotos.map(\.id).joined(separator: ",")
+    }
+
+    @MainActor private static var autoTried: Set<String> = []
+
+    private func autoDownloadRecentPhotos() async {
+        // 방을 열 때 최근 사진을 조용히 받아 말풍선에 바로 그린다. 실패하면 클릭해서 다시 받을 수 있다
+        for entry in pendingRecentPhotos.reversed() {
+            guard !Task.isCancelled, inbox.selected == room.id else { return }
+            ChatPaneView.autoTried.insert(entry.id)
+            guard let data = try? await inbox.request(
+                "/api/download-attachment",
+                body: ["chatId": room.id, "messageId": entry.id],
+                timeout: 60
+            ), let media = try? JSONDecoder().decode(DownloadedMedia.self, from: data), media.partial != true
+            else { continue }
+            inbox.updateAttachmentPath(roomId: room.id, messageId: entry.id, path: media.path)
+        }
+    }
+
     private var activeHit: SearchHit? {
         guard !searchHits.isEmpty, searchIndex >= 0, searchIndex < searchHits.count else { return nil }
         return searchHits[searchIndex]
@@ -370,6 +398,9 @@ struct ChatPaneView: View {
                 }
             }
         }
+        .task(id: autoPhotoKey) {
+            await autoDownloadRecentPhotos()
+        }
         .onChange(of: inbox.jumpTarget?.nonce) { _ in
             guard let target = inbox.jumpTarget, target.roomId == room.id else { return }
             jumpToMessage(target.messageId)
@@ -383,7 +414,7 @@ struct ChatPaneView: View {
                 highlightedId = targetId
                 jumpNonce += 1
             } else {
-                inbox.showToast("원본 메시지를 찾지 못했습니다")
+                inbox.showToast("원본 메시지를 찾지 못했습니다", style: .error)
             }
         }
     }
@@ -421,7 +452,7 @@ struct ChatPaneView: View {
             }
         }
         if failCount > 0 {
-            inbox.showToast("첨부 \(okCount)개 완료 · \(failCount)개 실패")
+            inbox.showToast("첨부 \(okCount)개 완료 · \(failCount)개 실패", style: .error)
         } else {
             inbox.showToast("미다운로드 첨부 \(okCount)개 모두 다운로드 완료")
         }
@@ -436,12 +467,13 @@ struct ChatPaneView: View {
         guard !copyBusy else { return }
         copyBusy = true
         defer { copyBusy = false }
+        inbox.showToast(all ? "전체 대화 복사 중…" : "최근 \(days)일 대화 복사 중…", style: .loading)
         do {
             let scope = all ? "all" : "recent"
             let encoded = room.id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? room.id
             let data = try await inbox.request("/api/messages/export?chatId=\(encoded)&scope=\(scope)&days=\(days)")
             let result = try JSONDecoder().decode(ExportResp.self, from: data)
-            guard inbox.selected == room.id else { return }
+            guard inbox.selected == room.id else { inbox.toastMessage = nil; return }
 
             var merged: [String: Entry] = [:]
             for e in inbox.entries + result.messages {
@@ -452,7 +484,7 @@ struct ChatPaneView: View {
                 .sorted { ($0.timestamp, $0.id) < ($1.timestamp, $1.id) }
 
             guard !filtered.isEmpty else {
-                inbox.showToast("복사할 대화가 없습니다")
+                inbox.showToast("복사할 대화가 없습니다", style: .info)
                 return
             }
 
@@ -466,9 +498,9 @@ struct ChatPaneView: View {
 
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(lines.joined(separator: "\n") + "\n\n" + result.sourceLine, forType: .string)
-            inbox.showToast(all ? "전체 대화 \(filtered.count)건 복사됨" : "최근 \(days)일치 \(filtered.count)건 복사됨")
+            inbox.showToast(all ? "전체 대화 \(filtered.count)건 복사 완료" : "최근 \(days)일 대화 \(filtered.count)건 복사 완료")
         } catch {
-            inbox.showToast(error.localizedDescription)
+            inbox.showToast(error.localizedDescription, style: .error)
         }
     }
 

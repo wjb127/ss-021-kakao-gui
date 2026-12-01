@@ -54,17 +54,12 @@ struct MainWindowView: View {
             }
 
             if let toast = inbox.toastMessage {
-                Text(toast)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(Color(hex: 0x18181B), in: Capsule())
-                    .shadow(color: Color.black.opacity(0.22), radius: 8, y: 4)
-                    .padding(.bottom, 22)
-                    .transition(.opacity)
+                DeskToast(message: toast, style: inbox.toastStyle)
+                    .padding(.bottom, 24)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: inbox.toastMessage)
         .background(CraftTheme.windowBg)
         .preferredColorScheme(.light)
         .tint(CraftTheme.accent)
@@ -415,5 +410,70 @@ struct MainWindowView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(CraftTheme.windowBg)
+    }
+}
+
+
+// MARK: - 하단 알림 (복사·다운로드 진행/완료/실패)
+
+struct DeskToast: View {
+    let message: String
+    let style: ToastStyle
+
+    private var tint: Color {
+        switch style {
+        case .success: return Color(hex: 0x4ADE80)
+        case .error: return Color(hex: 0xF87171)
+        case .loading, .info: return Color.white.opacity(0.85)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(tint.opacity(0.16))
+                    .frame(width: 26, height: 26)
+                switch style {
+                case .loading:
+                    ProgressView()
+                        .controlSize(.small)
+                        .scaleEffect(0.8)
+                        .colorScheme(.dark)
+                case .success:
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundColor(tint)
+                case .error:
+                    Image(systemName: "exclamationmark")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(tint)
+                case .info:
+                    Image(systemName: "info")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundColor(tint)
+                }
+            }
+            Text(message)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundColor(.white)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .animation(nil, value: message)
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 16)
+        .padding(.vertical, 8)
+        .frame(maxWidth: 420)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(hex: 0x1B231F).opacity(0.94))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.18), radius: 14, y: 6)
+        .shadow(color: Color.black.opacity(0.08), radius: 2, y: 1)
     }
 }

@@ -24,5 +24,12 @@ plutil -replace CFBundleExecutable -string InboxDesk "$contents/Info.plist"
 plutil -replace CFBundleIdentifier -string com.seungbeen.inbox-desk "$contents/Info.plist"
 icon="$HOME/Applications/Kakao Inbox.app/Contents/Resources/AppIcon.icns"
 if [[ -f "$icon" ]]; then cp "$icon" "$contents/Resources/"; fi
-codesign --force --deep --sign - "$app"
-codesign --verify "$app"
+# Developer ID 로 서명해야 재빌드해도 다운로드 폴더 접근 권한이 유지된다 (ad-hoc 서명은 빌드마다 권한이 날아감)
+IDENTITY="$(security find-identity -v -p codesigning | awk '/Developer ID Application/ {print $2; exit}')"
+if [[ -n "$IDENTITY" ]]; then
+  codesign --force --deep --timestamp=none --sign "$IDENTITY" "$app"
+else
+  echo "Developer ID 인증서가 없어 임시 서명으로 대신함 (재빌드마다 폴더 권한을 다시 물을 수 있음)" >&2
+  codesign --force --deep --sign - "$app"
+fi
+codesign --verify --strict "$app"

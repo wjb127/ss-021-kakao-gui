@@ -6,6 +6,7 @@ import AppKit
 private extension NSAttributedString.Key {
     static let craftBubbleStyle = NSAttributedString.Key("CraftBubbleStyle")
     static let craftAttachmentCopyText = NSAttributedString.Key("CraftAttachmentCopyText")
+    static let craftMediaEntryId = NSAttributedString.Key("CraftMediaEntryId")
 }
 
 private enum CraftBubbleKind: Equatable {
@@ -97,81 +98,40 @@ private final class CraftBubbleLayoutFragment: NSTextLayoutFragment {
     }
 }
 
-// MARK: - Interactive Attachment Embed Provider
-
-private final class AttachmentCardTextAttachment: NSTextAttachment {
-    static let customFileType = "com.kakao-inbox.attachment-card"
-    let inbox: InboxStore
-    let room: Room
-    let entry: Entry
-
-    init(inbox: InboxStore, room: Room, entry: Entry) {
-        self.inbox = inbox
-        self.room = room
-        self.entry = entry
-        super.init(data: nil, ofType: Self.customFileType)
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-}
-
-private final class AttachmentCardViewProvider: NSTextAttachmentViewProvider {
-    private static let registerOnce: Void = {
-        NSTextAttachment.registerViewProviderClass(
-            AttachmentCardViewProvider.self,
-            forFileType: AttachmentCardTextAttachment.customFileType
-        )
-    }()
-
-    static func ensureRegistered() {
-        _ = registerOnce
-    }
-
-    private var cachedHostingView: NSView?
-
-    override func loadView() {
-        guard let att = textAttachment as? AttachmentCardTextAttachment else {
-            view = NSView()
-            return
-        }
-        let host = NSHostingView(
-            rootView: AttachmentCardView(inbox: att.inbox, room: att.room, entry: att.entry)
-        )
-        cachedHostingView = host
-        view = host
-    }
-
-    override func attachmentBounds(
-        for attributes: [NSAttributedString.Key: Any],
-        location: any NSTextLocation,
-        textContainer: NSTextContainer?,
-        proposedLineFragment: CGRect,
-        position: CGPoint
-    ) -> CGRect {
-        if cachedHostingView == nil {
-            loadView()
-        }
-        let fitting = cachedHostingView?.fittingSize ?? .zero
-        let fallbackHeight: CGFloat = {
-            if let att = textAttachment as? AttachmentCardTextAttachment {
-                if att.entry.isPhoto && !(att.entry.localFilePath ?? "").isEmpty {
-                    return 164
-                }
-                return 74
-            }
-            return 74
-        }()
-        let w = min(max(fitting.width > 40 ? fitting.width : 290, 260), 340)
-        let h = min(max(fitting.height > 40 ? fitting.height : fallbackHeight, 68), 260)
-        return CGRect(x: 0, y: 0, width: w, height: h)
-    }
-}
-
 // MARK: - Selectable Multi-Bubble NSTextView
 
 private final class CraftBubbleNSTextView: NSTextView {
+    /// 첨부(사진·파일) 클릭 처리. 메뉴가 필요하면 asMenu=true 로 부른다
+    var onMedia: ((String, Bool) -> NSMenu?)?
+
+    /// 클릭 지점이 첨부 그림 위면 그 메시지 ID
+    private func mediaId(at event: NSEvent) -> String? {
+        guard let storage = textStorage, storage.length > 0, let window else { return nil }
+        let local = convert(event.locationInWindow, from: nil)
+        let idx = characterIndexForInsertion(at: local)
+        let screenPoint = window.convertPoint(toScreen: event.locationInWindow)
+        for i in [idx, idx - 1] where i >= 0 && i < storage.length {
+            guard let id = storage.attribute(.craftMediaEntryId, at: i, effectiveRange: nil) as? String else { continue }
+            var actual = NSRange()
+            let rect = firstRect(forCharacterRange: NSRange(location: i, length: 1), actualRange: &actual)
+            if rect.insetBy(dx: -2, dy: -2).contains(screenPoint) { return id }
+        }
+        return nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 1, let id = mediaId(at: event) {
+            _ = onMedia?(id, false)
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        if let id = mediaId(at: event), let menu = onMedia?(id, true) { return menu }
+        return super.menu(for: event)
+    }
+
     override func copy(_ sender: Any?) {
         let ranges = selectedRanges.map(\.rangeValue).filter { $0.length > 0 }
         guard !ranges.isEmpty else {
@@ -232,8 +192,6 @@ struct BubbleFeedView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSScrollView {
-        AttachmentCardViewProvider.ensureRegistered()
-
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = false
@@ -243,6 +201,9 @@ struct BubbleFeedView: NSViewRepresentable {
 
         let textView = CraftBubbleNSTextView(usingTextLayoutManager: true)
         textView.delegate = context.coordinator
+        textView.onMedia = { [weak coordinator = context.coordinator] id, asMenu in
+            coordinator?.handleMedia(id: id, asMenu: asMenu)
+        }
         textView.textLayoutManager?.delegate = context.coordinator
         textView.isEditable = false
         textView.isSelectable = true
@@ -264,6 +225,7 @@ struct BubbleFeedView: NSViewRepresentable {
         context.coordinator.scrollView = scroll
         context.coordinator.textView = textView
         context.coordinator.observeResize(scroll: scroll)
+        context.coordinator.observeMedia()
         context.coordinator.syncContent(parent: self, forceLayout: true)
         return scroll
     }
@@ -291,9 +253,31 @@ struct BubbleFeedView: NSViewRepresentable {
             self.parent = parent
         }
 
+        private var mediaObserver: NSObjectProtocol?
+        private var mediaRefresh: DispatchWorkItem?
+
         deinit {
             if let resizeObserver {
                 NotificationCenter.default.removeObserver(resizeObserver)
+            }
+            if let mediaObserver {
+                NotificationCenter.default.removeObserver(mediaObserver)
+            }
+        }
+
+        /// 사진 썸네일이 백그라운드에서 다 읽히면 말풍선을 다시 그린다 (여러 장이면 한 번에 모아서)
+        func observeMedia() {
+            mediaObserver = NotificationCenter.default.addObserver(
+                forName: MediaRenderer.renderedNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                guard let self else { return }
+                self.mediaRefresh?.cancel()
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.syncContent(parent: self.parent, forceLayout: true)
+                }
+                self.mediaRefresh = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
             }
         }
 
@@ -311,6 +295,14 @@ struct BubbleFeedView: NSViewRepresentable {
                     self.syncContent(parent: self.parent, forceLayout: true)
                 }
             }
+        }
+
+        @MainActor
+        func handleMedia(id: String, asMenu: Bool) -> NSMenu? {
+            guard let entry = parent.entries.first(where: { $0.id == id }) else { return nil }
+            if asMenu { return MediaActions.menu(inbox: parent.inbox, room: parent.room, entry: entry) }
+            MediaActions.perform(.primary, inbox: parent.inbox, room: parent.room, entry: entry)
+            return nil
         }
 
         // TextKit 2 custom bubble fragment provider
@@ -351,7 +343,7 @@ struct BubbleFeedView: NSViewRepresentable {
             return false
         }
 
-        func syncContent(parent: BubbleFeedView, forceLayout: Bool) {
+        @MainActor func syncContent(parent: BubbleFeedView, forceLayout: Bool) {
             guard let textView, let scrollView else { return }
             let availableWidth = max(460, scrollView.contentSize.width - 16)
             if lastWidth == 0 { lastWidth = availableWidth }
@@ -429,6 +421,7 @@ struct BubbleFeedView: NSViewRepresentable {
 
 // MARK: - Attributed Transcript Builder
 
+@MainActor
 private func buildAttributedTranscript(
     inbox: InboxStore,
     room: Room,
@@ -546,7 +539,11 @@ private func buildAttributedTranscript(
             ))
         }
 
-        let bodyText = (entry.text.isEmpty && !entry.hasMedia) ? "[\(entry.mediaLabel)]" : entry.text
+        // 사진 말풍선의 "사진" 같은 자리표시 글자는 그림과 겹치므로 뺀다
+        let isPlaceholderText = entry.hasMedia && (entry.text == entry.mediaLabel || entry.text == entry.mediaTitle
+            || entry.text == "사진" || entry.text.hasPrefix("사진 ") && entry.text.hasSuffix("장"))
+        let bodyText = (entry.text.isEmpty && !entry.hasMedia) ? "[\(entry.mediaLabel)]"
+            : (isPlaceholderText ? "" : entry.text)
         if !bodyText.isEmpty {
             let normalized = bodyText
                 .replacingOccurrences(of: "\r\n", with: "\n")
@@ -567,7 +564,10 @@ private func buildAttributedTranscript(
                     attributes: [.font: bodyFont, .foregroundColor: textColor]
                 ))
             }
-            let att = AttachmentCardTextAttachment(inbox: inbox, room: room, entry: entry)
+            let att = NSTextAttachment()
+            let mediaImage = MediaRenderer.image(for: entry)
+            att.image = mediaImage
+            att.bounds = CGRect(origin: CGPoint(x: 0, y: -4), size: mediaImage.size)
             let attCopyNote: String = {
                 if let path = entry.localFilePath, !path.isEmpty {
                     return "[\(entry.mediaTitle) - \(path)]"
@@ -577,6 +577,7 @@ private func buildAttributedTranscript(
             let attStr = NSMutableAttributedString(attachment: att)
             attStr.addAttributes([
                 .craftAttachmentCopyText: attCopyNote,
+                .craftMediaEntryId: entry.id,
                 .font: bodyFont
             ], range: NSRange(location: 0, length: attStr.length))
             bubbleContent.append(attStr)
@@ -587,7 +588,7 @@ private func buildAttributedTranscript(
             with: NSSize(width: maxBubbleWidth, height: 10_000),
             options: [.usesLineFragmentOrigin, .usesFontLeading]
         )
-        let minMediaWidth: CGFloat = entry.hasMedia ? 290 : 0
+        let minMediaWidth: CGFloat = 0
         let contentWidth = min(maxBubbleWidth, max(max(ceil(measured.width) + 4, minMediaWidth), 36))
 
         let p = NSMutableParagraphStyle()

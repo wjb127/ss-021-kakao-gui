@@ -322,7 +322,7 @@ struct InspectorView: View {
             workNotice = "저장됨"
         } catch {
             workNotice = "저장 실패"
-            inbox.showToast(error.localizedDescription)
+            inbox.showToast(error.localizedDescription, style: .error)
         }
     }
 
