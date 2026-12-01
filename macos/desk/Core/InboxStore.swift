@@ -211,7 +211,10 @@ final class InboxStore: ObservableObject {
             }
             // 외부 묶음을 보고 있거나 '외부' 필터면 카톡 방을 다시 고르지 않는다 (작성창이 되살아나지 않게)
             if selectedExternal == nil && !externalFilterOn && !fresh.contains(where: { $0.id == selected }) {
-                selected = fresh.first(where: { $0.category == "client" })?.id ?? fresh.first?.id
+                // 실행 인자 -deskOpenChat <채팅ID> 로 처음 열 방을 고를 수 있다 (화면 점검용)
+                let launchChat = UserDefaults.standard.string(forKey: "deskOpenChat")
+                selected = fresh.first(where: { $0.id == launchChat })?.id
+                    ?? fresh.first(where: { $0.category == "client" })?.id ?? fresh.first?.id
                 entries = []
             }
             updateDockBadge()

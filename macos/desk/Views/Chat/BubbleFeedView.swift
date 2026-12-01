@@ -7,6 +7,7 @@ private extension NSAttributedString.Key {
     static let craftBubbleStyle = NSAttributedString.Key("CraftBubbleStyle")
     static let craftAttachmentCopyText = NSAttributedString.Key("CraftAttachmentCopyText")
     static let craftMediaEntryId = NSAttributedString.Key("CraftMediaEntryId")
+    static let craftSkipCopy = NSAttributedString.Key("CraftSkipCopy")
 }
 
 private enum CraftBubbleKind: Equatable {
@@ -149,7 +150,9 @@ private final class CraftBubbleNSTextView: NSTextView {
             var idx = 0
             while idx < raw.length {
                 let code = raw.character(at: idx)
-                if code == 0xFFFC {
+                if sub.attribute(.craftSkipCopy, at: idx, effectiveRange: nil) != nil {
+                    // 첨부 아래 버튼 줄(열기·폴더·경로복사)은 복사 글에 넣지 않는다
+                } else if code == 0xFFFC {
                     if let fallback = sub.attribute(.craftAttachmentCopyText, at: idx, effectiveRange: nil) as? String,
                        !fallback.isEmpty {
                         out += fallback
@@ -356,6 +359,26 @@ struct BubbleFeedView: NSViewRepresentable {
                 url = URL(string: s)
             } else {
                 url = nil
+            }
+            if let url, url.scheme == "kakao-media",
+               let entryId = url.pathComponents.dropFirst().first,
+               let entry = parent.entries.first(where: { $0.id == entryId }) {
+                let kind: MediaActions.Kind? = {
+                    switch url.host {
+                    case "open": return .open
+                    case "reveal": return .reveal
+                    case "copypath": return .copyPath
+                    case "copyimage": return .copyImage
+                    case "download": return .download
+                    default: return nil
+                    }
+                }()
+                if let kind {
+                    Task { @MainActor in
+                        MediaActions.perform(kind, inbox: parent.inbox, room: parent.room, entry: entry)
+                    }
+                }
+                return true
             }
             if let url, url.scheme == "kakao-quote" {
                 let targetId = url.host ?? url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -646,6 +669,7 @@ private func buildAttributedTranscript(
                 .font: bodyFont
             ], range: NSRange(location: 0, length: attStr.length))
             bubbleContent.append(attStr)
+            bubbleContent.append(mediaActionLine(entry: entry, textColor: textColor))
         }
 
         // Measure natural single-line width so outgoing bubbles wrap tightly to the right edge
@@ -653,8 +677,8 @@ private func buildAttributedTranscript(
             with: NSSize(width: maxBubbleWidth, height: 10_000),
             options: [.usesLineFragmentOrigin, .usesFontLeading]
         )
-        let minMediaWidth: CGFloat = 0
-        let contentWidth = min(maxBubbleWidth, max(max(ceil(measured.width) + 4, minMediaWidth), 36))
+        let minMediaWidth: CGFloat = entry.hasMedia ? 300 : 0
+        let contentWidth = min(maxBubbleWidth, max(max(ceil(measured.width) + 8, minMediaWidth), 36))
 
         let p = NSMutableParagraphStyle()
         p.lineSpacing = 3
@@ -712,4 +736,52 @@ private func buildAttributedTranscript(
     }
 
     return (result, messageRanges)
+}
+
+
+// MARK: - 첨부 아래 버튼 줄 (웹 버전과 같은 구성: 상태 · 열기 · 폴더 · 경로복사 / 다운로드)
+
+@MainActor
+private func mediaActionLine(entry: Entry, textColor: NSColor) -> NSAttributedString {
+    let line = NSMutableAttributedString()
+    let small = NSFont.systemFont(ofSize: 11, weight: .semibold)
+    let meta = NSFont.systemFont(ofSize: 10.5)
+    let downloaded = !(entry.localFilePath ?? "").isEmpty
+    let muted = NSColor(CraftTheme.textMuted)
+
+    func text(_ s: String, _ font: NSFont, _ color: NSColor) {
+        line.append(NSAttributedString(string: s, attributes: [.font: font, .foregroundColor: color]))
+    }
+    func button(_ title: String, _ action: String) {
+        guard let url = URL(string: "kakao-media://\(action)/\(entry.id)") else { return }
+        line.append(NSAttributedString(string: title, attributes: [
+            .font: small,
+            .link: url,
+            .foregroundColor: NSColor(CraftTheme.accent),
+            .cursor: NSCursor.pointingHand
+        ]))
+    }
+    let gap = "   "
+
+    text("\u{2028}", meta, textColor)
+    if downloaded {
+        text("● 다운로드됨", meta, NSColor(CraftTheme.badgeGreenText))
+        text(gap, meta, muted)
+        button("열기", "open"); text(gap, meta, muted)
+        button("폴더", "reveal"); text(gap, meta, muted)
+        button("경로복사", "copypath")
+        if entry.isPhoto { text(gap, meta, muted); button("사진복사", "copyimage") }
+        if let path = entry.localFilePath {
+            text("\u{2028}" + URL(fileURLWithPath: path).lastPathComponent, meta, muted)
+        }
+    } else if entry.hasDownloadUrl {
+        text("● 미다운로드", meta, NSColor(CraftTheme.badgeAmberText))
+        text(gap, meta, muted)
+        button("다운로드", "download")
+    } else {
+        text("● 원본없음", meta, muted)
+        text(gap + "(URL 만료/없음)", meta, muted)
+    }
+    line.addAttribute(.craftSkipCopy, value: true, range: NSRange(location: 0, length: line.length))
+    return line
 }
