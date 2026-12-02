@@ -413,11 +413,19 @@ struct BubbleFeedView: NSViewRepresentable {
                       let end = tcm.location(start, offsetBy: r.length) else { return nil }
                 return NSTextRange(location: start, end: end)
             }
-            for old in highlightedSelection where NSMaxRange(old) <= length {
-                if let tr = textRange(old) { tlm.removeRenderingAttribute(.backgroundColor, for: tr) }
+            // 드래그 중에는 선택이 몇 글자씩만 바뀐다 → 바뀐 글자만 지우고 칠해서 다시 그리는 범위를 최소로 한다
+            var oldSet = IndexSet()
+            for r in highlightedSelection where NSMaxRange(r) <= length { oldSet.insert(integersIn: r.location..<NSMaxRange(r)) }
+            var newSet = IndexSet()
+            for r in current { newSet.insert(integersIn: r.location..<NSMaxRange(r)) }
+
+            for run in oldSet.subtracting(newSet).rangeView {
+                if let tr = textRange(NSRange(location: run.lowerBound, length: run.count)) {
+                    tlm.removeRenderingAttribute(.backgroundColor, for: tr)
+                }
             }
-            for r in current {
-                if let tr = textRange(r) {
+            for run in newSet.subtracting(oldSet).rangeView {
+                if let tr = textRange(NSRange(location: run.lowerBound, length: run.count)) {
                     tlm.addRenderingAttribute(.backgroundColor, value: NSColor.selectedTextBackgroundColor, for: tr)
                 }
             }
