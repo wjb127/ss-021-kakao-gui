@@ -714,7 +714,9 @@ private func buildAttributedTranscript(
             options: [.usesLineFragmentOrigin, .usesFontLeading]
         )
         let minMediaWidth: CGFloat = entry.hasMedia ? 300 : 0
-        let contentWidth = min(maxBubbleWidth, max(max(ceil(measured.width) + 8, minMediaWidth), 36))
+        // 폭 여유: 사진·파일 말풍선만 +8 (버튼 줄 줄바꿈 방지), 글 말풍선은 원래대로 +4
+        let widthSlack: CGFloat = entry.hasMedia ? 8 : 4
+        let contentWidth = min(maxBubbleWidth, max(max(ceil(measured.width) + widthSlack, minMediaWidth), 36))
 
         let p = NSMutableParagraphStyle()
         p.lineSpacing = 3
