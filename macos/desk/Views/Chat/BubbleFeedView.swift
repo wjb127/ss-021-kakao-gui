@@ -104,6 +104,14 @@ private final class CraftBubbleLayoutFragment: NSTextLayoutFragment {
 private final class CraftBubbleNSTextView: NSTextView {
     /// 첨부(사진·파일) 클릭 처리. 메뉴가 필요하면 asMenu=true 로 부른다
     var onMedia: ((String, Bool) -> NSMenu?)?
+    /// 선택이 바뀔 때마다 (드래그 중 포함) 부른다
+    var onSelectionChange: (() -> Void)?
+
+    // 시스템 알림(textViewDidChangeSelection)은 마우스를 놓을 때만 온다 → 드래그 중에도 커서를 따라 칠하려고 여기서 직접 부른다
+    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        onSelectionChange?()
+    }
 
     /// 클릭 지점이 첨부 그림 위면 그 메시지 ID
     private func mediaId(at event: NSEvent) -> String? {
@@ -206,6 +214,9 @@ struct BubbleFeedView: NSViewRepresentable {
         textView.delegate = context.coordinator
         textView.onMedia = { [weak coordinator = context.coordinator] id, asMenu in
             coordinator?.handleMedia(id: id, asMenu: asMenu)
+        }
+        textView.onSelectionChange = { [weak coordinator = context.coordinator] in
+            MainActor.assumeIsolated { coordinator?.refreshSelectionHighlight() }
         }
         textView.textLayoutManager?.delegate = context.coordinator
         textView.isEditable = false
@@ -402,7 +413,7 @@ struct BubbleFeedView: NSViewRepresentable {
         }
 
         /// 선택 범위에 렌더링 배경색을 단다. 말풍선을 칠한 뒤 글자를 그릴 때 함께 그려져 말풍선 위·글자 밑에 보인다
-        @MainActor private func refreshSelectionHighlight() {
+        @MainActor func refreshSelectionHighlight() {
             guard let textView, let tlm = textView.textLayoutManager, let tcm = tlm.textContentManager else { return }
             let length = textView.textStorage?.length ?? 0
             let current = textView.selectedRanges.map(\.rangeValue).filter { $0.length > 0 && NSMaxRange($0) <= length }
