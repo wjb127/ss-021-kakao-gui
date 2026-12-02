@@ -360,9 +360,10 @@ struct BubbleFeedView: NSViewRepresentable {
             } else {
                 url = nil
             }
-            if let url, url.scheme == "kakao-media",
-               let entryId = url.pathComponents.dropFirst().first,
-               let entry = parent.entries.first(where: { $0.id == entryId }) {
+            // kakao-media 링크는 메시지를 못 찾아도 여기서 끝낸다 (시스템이 URL 을 열려고 하지 않게)
+            if let url, url.scheme == "kakao-media" {
+                guard let entryId = url.pathComponents.dropFirst().first,
+                      let entry = parent.entries.first(where: { $0.id == entryId }) else { return true }
                 let kind: MediaActions.Kind? = {
                     switch url.host {
                     case "open": return .open

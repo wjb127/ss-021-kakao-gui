@@ -48,6 +48,8 @@ final class InboxStore: ObservableObject {
     @Published var composerInsertText: String?
     @Published var toastMessage: String?
     @Published var toastStyle: ToastStyle = .success
+    // -deskOpenChat 실행 인자. 첫 방 선택에 한 번 쓰고 비운다
+    private var launchChatPending: String? = UserDefaults.standard.string(forKey: "deskOpenChat")
     @Published var copyTrigger: CopyTrigger?
 
     private struct CachedRoomMessages {
@@ -211,8 +213,9 @@ final class InboxStore: ObservableObject {
             }
             // 외부 묶음을 보고 있거나 '외부' 필터면 카톡 방을 다시 고르지 않는다 (작성창이 되살아나지 않게)
             if selectedExternal == nil && !externalFilterOn && !fresh.contains(where: { $0.id == selected }) {
-                // 실행 인자 -deskOpenChat <채팅ID> 로 처음 열 방을 고를 수 있다 (화면 점검용)
-                let launchChat = UserDefaults.standard.string(forKey: "deskOpenChat")
+                // 실행 인자 -deskOpenChat <채팅ID> 로 처음 열 방을 고를 수 있다 (화면 점검용, 한 번만 적용)
+                let launchChat = launchChatPending
+                launchChatPending = nil
                 selected = fresh.first(where: { $0.id == launchChat })?.id
                     ?? fresh.first(where: { $0.category == "client" })?.id ?? fresh.first?.id
                 entries = []
