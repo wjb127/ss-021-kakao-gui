@@ -223,6 +223,8 @@ struct BubbleFeedView: NSViewRepresentable {
             .foregroundColor: NSColor(CraftTheme.accent),
             .cursor: NSCursor.pointingHand
         ]
+        // 시스템 선택 표시는 말풍선 밑에 깔려 줄 끝 여백만 블록처럼 보인다 → 숨기고 글자 단위로 직접 칠한다
+        textView.selectedTextAttributes = [.backgroundColor: NSColor.clear]
 
         scroll.documentView = textView
         context.coordinator.scrollView = scroll
@@ -391,6 +393,37 @@ struct BubbleFeedView: NSViewRepresentable {
             return false
         }
 
+        // MARK: 선택 표시 (웹처럼 글자 줄 단위)
+
+        private var highlightedSelection: [NSRange] = []
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            MainActor.assumeIsolated { refreshSelectionHighlight() }
+        }
+
+        /// 선택 범위에 렌더링 배경색을 단다. 말풍선을 칠한 뒤 글자를 그릴 때 함께 그려져 말풍선 위·글자 밑에 보인다
+        @MainActor private func refreshSelectionHighlight() {
+            guard let textView, let tlm = textView.textLayoutManager, let tcm = tlm.textContentManager else { return }
+            let length = textView.textStorage?.length ?? 0
+            let current = textView.selectedRanges.map(\.rangeValue).filter { $0.length > 0 && NSMaxRange($0) <= length }
+            guard current != highlightedSelection else { return }
+
+            func textRange(_ r: NSRange) -> NSTextRange? {
+                guard let start = tcm.location(tcm.documentRange.location, offsetBy: r.location),
+                      let end = tcm.location(start, offsetBy: r.length) else { return nil }
+                return NSTextRange(location: start, end: end)
+            }
+            for old in highlightedSelection where NSMaxRange(old) <= length {
+                if let tr = textRange(old) { tlm.removeRenderingAttribute(.backgroundColor, for: tr) }
+            }
+            for r in current {
+                if let tr = textRange(r) {
+                    tlm.addRenderingAttribute(.backgroundColor, value: NSColor.selectedTextBackgroundColor, for: tr)
+                }
+            }
+            highlightedSelection = current
+        }
+
         @MainActor private func ensureFullLayout(scrollView: NSScrollView, textView: CraftBubbleNSTextView) {
             if let tlm = textView.textLayoutManager {
                 tlm.ensureLayout(for: tlm.documentRange)
@@ -448,6 +481,8 @@ struct BubbleFeedView: NSViewRepresentable {
                 self.messageRanges = ranges
                 textView.textStorage?.setAttributedString(attrStr)
                 lastFingerprint = fingerprint
+                highlightedSelection = []
+                refreshSelectionHighlight()
 
                 if shouldPinBottom {
                     pinnedToBottom = true
