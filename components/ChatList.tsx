@@ -3,6 +3,8 @@ import { useIsAdmin } from "./TeamShell";
 
 // 채팅 목록 사이드바
 import { memo, useMemo, useEffect, useRef, useState } from "react";
+import ChannelBadge from "./ChannelBadge";
+import { CHANNELS, channelOf, type MessageChannel } from "@/lib/channel";
 import type { Category, Chat } from "@/lib/types";
 import { ViewSwitcher } from "./ViewSwitcher";
 
@@ -263,6 +265,7 @@ const ChatRow = memo(function ChatRow({
             onSelect={(cat) => onCategoryChange(chat.id, cat)}
             onOpenChange={setCatOpen}
           />
+          <ChannelBadge channel={channelOf(String(chat.id))} size={16} />
           <span className="text-sm text-[#1A1F36] truncate flex-1 min-w-0">
             {(!chat.display_name || chat.display_name === "(unknown)")
               ? `(멤버 ${chat.member_count}명)`
@@ -316,15 +319,28 @@ export function ChatList({
   const queryInputRef = useRef<HTMLInputElement>(null);
   const composingRef = useRef(false);
 
-  // 문자 탭: 아이폰 문자 전달로 들어온 문자 방(manual_sms_*)만 분류와 무관하게 모아 본다
-  const [smsOnly, setSmsOnly] = useState(false);
+  // 채널 드롭다운 (모든 채널·카카오톡·문자·외부. 텔레그램·메일은 연결 전)
+  const [channel, setChannel] = useState<MessageChannel>("all");
+
+  // 채널별 안 읽은 방 수 (지금 고른 전체·고객·잡담 안에서)
+  const unreadByChannel = useMemo(() => {
+    const counts = new Map<MessageChannel, number>();
+    for (const c of chats) {
+      if (filter !== "all" && c.category !== filter) continue;
+      if (!(c.unread_count > 0)) continue;
+      const ch = channelOf(String(c.id));
+      counts.set(ch, (counts.get(ch) ?? 0) + 1);
+      counts.set("all", (counts.get("all") ?? 0) + 1);
+    }
+    return counts;
+  }, [chats, filter]);
 
   const filtered = useMemo(() => {
-    const byCategory = smsOnly
-      ? chats.filter((c) => String(c.id).startsWith("manual_sms_"))
-      : filter === "all"
-        ? chats
-        : chats.filter((c) => c.category === filter);
+    const byCategory = chats.filter(
+      (c) =>
+        (filter === "all" || c.category === filter) &&
+        (channel === "all" || channelOf(String(c.id)) === channel),
+    );
 
     const q = query.trim().toLowerCase();
     const list = q
@@ -336,7 +352,7 @@ export function ChatList({
     return [...list].sort((a, b) =>
       (b.last_message_at ?? "").localeCompare(a.last_message_at ?? ""),
     );
-  }, [chats, filter, query, smsOnly]);
+  }, [chats, filter, query, channel]);
 
   // ── 접힌 상태 ──────────────────────────────────────────
   if (collapsed) {
@@ -460,12 +476,9 @@ export function ChatList({
           {(["all", "client", "casual"] as const).map((f) => (
             <button
               key={f}
-              onClick={() => {
-                setSmsOnly(false);
-                onFilterChange(f);
-              }}
+              onClick={() => onFilterChange(f)}
               className={`flex-1 py-2 md:py-1 rounded transition-colors ${
-                !smsOnly && filter === f
+                filter === f
                   ? "bg-[#2959AA] text-white"
                   : "bg-[#E8E9EC] text-[#1A1F36] hover:bg-[#D6D8DF]"
               }`}
@@ -473,17 +486,31 @@ export function ChatList({
               {f === "all" ? "전체" : f === "client" ? "고객" : "잡담"}
             </button>
           ))}
-          <button
-            onClick={() => setSmsOnly(true)}
-            className={`flex-1 py-2 md:py-1 rounded transition-colors ${
-              smsOnly
-                ? "bg-[#2959AA] text-white"
-                : "bg-[#E8E9EC] text-[#1A1F36] hover:bg-[#D6D8DF]"
-            }`}
-          >
-            문자
-          </button>
         </div>
+        {/* 채널 드롭다운 */}
+        <label className="mt-2 flex items-center gap-2 h-10 md:h-8 px-2 rounded border border-[#D6D8DF] bg-[#F7F8FA] focus-within:border-[#2959AA]">
+          <ChannelBadge channel={channel} size={16} />
+          <select
+            value={channel}
+            onChange={(e) => setChannel(e.target.value as MessageChannel)}
+            aria-label="채널 고르기"
+            className="flex-1 min-w-0 bg-transparent text-sm md:text-xs text-[#1A1F36] focus:outline-none cursor-pointer"
+          >
+            {CHANNELS.map((c) => {
+              const n = unreadByChannel.get(c.value) ?? 0;
+              return (
+                <option key={c.value} value={c.value} disabled={!c.connected}>
+                  {!c.connected ? `${c.title} (연결 전)` : n > 0 ? `${c.title} (${n})` : c.title}
+                </option>
+              );
+            })}
+          </select>
+          {(unreadByChannel.get(channel) ?? 0) > 0 && (
+            <span className="text-[10px] bg-red-500 text-white rounded-full px-1.5 py-0.5 shrink-0">
+              {unreadByChannel.get(channel)}
+            </span>
+          )}
+        </label>
         {/* 이름 검색 */}
         <div className="relative mt-2">
           <input

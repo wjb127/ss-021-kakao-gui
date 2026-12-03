@@ -97,6 +97,13 @@ struct Room: Decodable, Identifiable, Equatable {
         return display_name
     }
 
+    /// 연락이 들어온 채널: 문자 방 · 붙여넣은 크몽 수동 대화(외부) · 그 밖은 카카오톡
+    var channel: MessageChannel {
+        if id.hasPrefix("manual_sms_") { return .sms }
+        if id.hasPrefix("manual_") { return .external }
+        return .kakao
+    }
+
     var avatarLetter: String {
         if display_name.isEmpty || display_name == "(unknown)" {
             return "#"

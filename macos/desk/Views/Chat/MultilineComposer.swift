@@ -44,7 +44,15 @@ struct DeskComposerBar: View {
                     .frame(height: editorHeight)
                 }
 
-                HStack {
+                HStack(spacing: 6) {
+                    // 어느 채널로 보내는지 (지금 작성창은 카카오톡 방에만 뜬다)
+                    ChannelBadge(channel: .kakao, size: 15)
+                    Text("카카오톡으로 보냄")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(CraftTheme.textSecondary)
+                    Text("·")
+                        .font(.system(size: 11))
+                        .foregroundColor(CraftTheme.textMuted)
                     Text("macOS 접근성 안전 발송 활성 · 발송 전 확인창 표시")
                         .font(.system(size: 11))
                         .foregroundColor(CraftTheme.textMuted)

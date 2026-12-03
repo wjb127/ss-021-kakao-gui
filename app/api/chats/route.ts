@@ -8,7 +8,7 @@ import { getRefreshJob, startRefreshJob, waitForRefresh } from "@/lib/refresh-jo
 import type { Chat } from "@/lib/types";
 import type { NextRequest } from "next/server";
 import { getChatSnapshot, listChats } from "@/lib/kakaocli";
-import { getCategories, getLastMessagePreviews, getManualChats } from "@/lib/store";
+import { getCategories, getLastMessagePreviews, getManualChats, getSmsUnreadCounts } from "@/lib/store";
 import { getBoardStates } from "@/lib/board-store";
 
 export const dynamic = "force-dynamic";
@@ -46,11 +46,12 @@ async function handleGET(req: NextRequest, user: TeamUser) {
     category: categories[c.id] ?? null,
   }));
 
+  const smsUnread = getSmsUnreadCounts();
   const manualMerged = manualChats.map((m) => ({
     id: m.id,
     display_name: m.display_name,
     member_count: 2,
-    unread_count: 0,
+    unread_count: smsUnread.get(m.id) ?? 0,
     last_message_at: m.last_message_at,
     category: (categories[m.id] ?? null) as import("@/lib/types").Category | null,
   }));

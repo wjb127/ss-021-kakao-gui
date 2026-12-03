@@ -5,6 +5,8 @@ import { useIsAdmin } from "./TeamShell";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import type { Chat, Message } from "@/lib/types";
 import { parseKmong } from "@/lib/kmong-parser";
+import ChannelBadge from "./ChannelBadge";
+import { channelOf } from "@/lib/channel";
 import { copyDeferredText } from "@/lib/clipboard";
 import { mergeExportMessages } from "@/lib/message-attachments";
 
@@ -1011,10 +1013,13 @@ export function ChatView({
             </button>
           )}
           <div className="min-w-0 flex-1">
-            <div className="text-sm font-semibold text-[#1A1F36] truncate">
-              {(!chat.display_name || chat.display_name === "(unknown)")
-              ? `(멤버 ${chat.member_count}명)`
-              : chat.display_name}
+            <div className="flex items-center gap-1.5 min-w-0 text-sm font-semibold text-[#1A1F36]">
+              <ChannelBadge channel={channelOf(String(chat.id))} size={18} />
+              <span className="truncate">
+                {(!chat.display_name || chat.display_name === "(unknown)")
+                ? `(멤버 ${chat.member_count}명)`
+                : chat.display_name}
+              </span>
             </div>
             <div className="md:hidden text-[10px] text-[#6B7280] truncate">
               {chat.member_count}명 · {messageTotal || sorted.length}개
@@ -1449,6 +1454,13 @@ export function ChatView({
       </div>
 
       {readOnly && <div className="border-t border-[#D6D8DF] bg-white px-4 py-3 text-xs text-slate-500">읽기 전용 · 메시지 발송과 내용 변경은 관리자만 할 수 있어요.</div>}
+      {/* 문자 방은 받기만 한다. 답장은 아이폰에서 */}
+      {!readOnly && chat?.id?.startsWith("manual_sms_") && (
+        <div className="flex items-center gap-2 border-t border-[#D6D8DF] bg-white px-4 py-3 text-xs text-slate-500 shrink-0">
+          <ChannelBadge channel="sms" size={16} />
+          문자 방은 읽기 전용 · 답장은 아이폰에서
+        </div>
+      )}
       {/* 임의 생성 채팅(manual_*) 전용 하단 입력창 — Claude로 파싱하여 메시지로 변환 */}
       {/* 문자(manual_sms_*) 방은 수집기가 채우므로 크몽 붙여넣기 입력창을 띄우지 않는다 */}
       {!readOnly && isManual && !chat?.id?.startsWith("manual_sms_") && (

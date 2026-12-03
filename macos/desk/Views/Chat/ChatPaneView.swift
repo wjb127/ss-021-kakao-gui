@@ -97,6 +97,20 @@ struct ChatPaneView: View {
                 DeskComposerBar(inbox: inbox, room: room)
                     .id(room.id)
             }
+            // 문자 방은 받기만 한다. 답장은 아이폰에서
+            if room.channel == .sms && inbox.selectedExternal == nil {
+                HStack(spacing: 6) {
+                    ChannelBadge(channel: .sms, size: 15)
+                    Text("문자 방은 읽기 전용 · 답장은 아이폰에서")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(CraftTheme.textMuted)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(CraftTheme.surfaceElevated)
+                .overlay(alignment: .top) { Rectangle().fill(CraftTheme.border).frame(height: 1) }
+            }
         }
         .background(CraftTheme.chatBg)
         .onChange(of: room.id) { _ in
@@ -123,6 +137,7 @@ struct ChatPaneView: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
+                    ChannelBadge(channel: room.channel, size: 20)
                     Text(room.safeName)
                         .font(.system(size: 15, weight: .bold))
                         .foregroundColor(CraftTheme.textPrimary)

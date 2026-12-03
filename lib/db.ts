@@ -230,6 +230,21 @@ export function getDb(): Database.Database {
     }
   }
 
+  // 문자 방 읽은 시각. 표를 처음 만들 때 이미 있던 문자 방은 지금까지 읽은 것으로 둔다
+  // (첫 가져오기 30일치가 전부 안 읽음으로 뜨지 않게). 그 뒤 새로 생긴 방은 행이 없어 전부 안 읽음이다
+  if (
+    !_db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sms_reads'")
+      .get()
+  ) {
+    _db.exec("CREATE TABLE IF NOT EXISTS sms_reads (chat_id TEXT PRIMARY KEY, read_at TEXT NOT NULL)");
+    _db
+      .prepare(
+        "INSERT OR IGNORE INTO sms_reads (chat_id, read_at) SELECT id, ? FROM manual_chats WHERE id LIKE 'manual_sms_%'",
+      )
+      .run(new Date().toISOString().replace(/\.\d{3}Z$/, "Z"));
+  }
+
   // 기존 캐시 변환은 한 번만 실행한다. 매 부팅의 전체 메시지 스캔은
   // launchd 백그라운드 I/O 제한 아래에서 모든 HTTP 응답을 지연시킨다.
   const eventMigrationKey = "migration:kakao-events:v1";

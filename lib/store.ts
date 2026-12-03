@@ -155,6 +155,34 @@ export function deleteManualChat(id: string): void {
  * 문자 대화방(manual_sms_*)을 만들거나 갱신한다.
  * 이름은 연락처 이름(없으면 번호)으로 맞추고, 마지막 메시지 시각은 더 최근일 때만 올린다
  */
+/** 문자 방을 열었을 때: 그 방의 마지막 메시지까지 읽음 */
+export function markSmsRead(chatId: string): void {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT MAX(timestamp) AS t FROM messages WHERE chat_id = ?")
+    .get(chatId) as { t: string | null };
+  if (!row.t) return;
+  db.prepare(
+    `INSERT INTO sms_reads (chat_id, read_at) VALUES (?, ?)
+     ON CONFLICT(chat_id) DO UPDATE SET read_at = MAX(sms_reads.read_at, excluded.read_at)`,
+  ).run(chatId, row.t);
+}
+
+/** 문자 방별 안 읽은 받은 문자 수 */
+export function getSmsUnreadCounts(): Map<string, number> {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT m.chat_id AS chat_id, COUNT(*) AS n FROM messages m
+       LEFT JOIN sms_reads r ON r.chat_id = m.chat_id
+       WHERE m.chat_id LIKE 'manual_sms_%' AND m.is_from_me = 0
+         AND (r.read_at IS NULL OR m.timestamp > r.read_at)
+       GROUP BY m.chat_id`,
+    )
+    .all() as Array<{ chat_id: string; n: number }>;
+  return new Map(rows.map((r) => [r.chat_id, r.n]));
+}
+
 export function upsertSmsChat(id: string, displayName: string, lastMessageAt: string): void {
   const db = getDb();
   db.prepare(
