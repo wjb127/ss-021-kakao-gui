@@ -230,6 +230,22 @@ export function getDb(): Database.Database {
     }
   }
 
+  // 메일 부가 정보: 제목·원문 HTML·답장에 쓸 헤더. 메시지 목록 API 에는 싣지 않고 /api/mail 로만 준다
+  _db.exec(`CREATE TABLE IF NOT EXISTS mail_meta (
+    message_id     TEXT PRIMARY KEY,
+    chat_id        TEXT NOT NULL,
+    account        TEXT NOT NULL,
+    subject        TEXT NOT NULL DEFAULT '',
+    from_addr      TEXT NOT NULL DEFAULT '',
+    from_name      TEXT NOT NULL DEFAULT '',
+    reply_to       TEXT NOT NULL DEFAULT '',
+    rfc_message_id TEXT NOT NULL DEFAULT '',
+    refs           TEXT NOT NULL DEFAULT '',
+    html           TEXT,
+    html_truncated INTEGER NOT NULL DEFAULT 0
+  )`);
+  _db.exec("CREATE INDEX IF NOT EXISTS idx_mail_meta_chat ON mail_meta(chat_id)");
+
   // 문자 방 읽은 시각. 표를 처음 만들 때 이미 있던 문자 방은 지금까지 읽은 것으로 둔다
   // (첫 가져오기 30일치가 전부 안 읽음으로 뜨지 않게). 그 뒤 새로 생긴 방은 행이 없어 전부 안 읽음이다
   if (

@@ -7,14 +7,20 @@
 import { createHash } from "node:crypto";
 import { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
+import { convert as htmlToText } from "html-to-text";
 import { readOpSecret } from "./op-secret";
 import {
+  existingMessageIds,
   getCategories,
+  getDbMessageIdsLike,
   getSetting,
   markSmsRead,
+  markSmsReadUntil,
   setSetting,
+  upsertMailMeta,
   upsertMessages,
   upsertSmsChat,
+  type MailMeta,
 } from "./store";
 import { sendPush } from "./telegram";
 import type { Message } from "./types";
@@ -24,25 +30,35 @@ export const MAIL_CHAT_PREFIX = "manual_mail_";
 const MIN_INTERVAL_MS = 60_000;
 const BACKFILL_DAYS = 3;
 const BATCH = 50;
-const SOURCE_MAX_BYTES = 400_000;
+/** 원문을 이만큼까지 받는다 (넘으면 HTML 이 잘릴 수 있어 원문 보기를 막는다) */
+const SOURCE_MAX_BYTES = 4_000_000;
+/** 저장하는 HTML 상한 */
+const HTML_MAX_CHARS = 800_000;
+/** 지메일만 한 번 더 넓게 채우는 기간 (첫 연결 3일치 밖의 지난 메일) */
+const GMAIL_BACKFILL_DAYS = 45;
 const BODY_MAX_CHARS = 4000;
 const NOTIFY_MAX_AGE_MS = 15 * 60 * 1000;
 
-interface MailAccount {
+export interface MailAccount {
   key: string;
   label: string;
   host: string;
+  smtpHost: string;
+  /** 아이디에 @ 가 없을 때 붙일 도메인 */
+  domain: string;
   /** 1Password 항목 (username·password 필드) */
   opItem: string;
   /** 지메일 검색어(X-GM-RAW). 없으면 받은편지함 전체 */
   gmailQuery?: string;
 }
 
-const ACCOUNTS: MailAccount[] = [
+export const MAIL_ACCOUNTS: MailAccount[] = [
   {
     key: "gmail",
     label: "지메일",
     host: "imap.gmail.com",
+    smtpHost: "smtp.gmail.com",
+    domain: "gmail.com",
     opItem: "op://AI-Agents/ss-021 gmail imap",
     // IMAP 검색은 category:primary 를 못 알아들어서(0건) 나머지 탭을 빼는 식으로 기본 탭만 고른다
     gmailQuery:
@@ -52,6 +68,8 @@ const ACCOUNTS: MailAccount[] = [
     key: "naver",
     label: "네이버",
     host: "imap.naver.com",
+    smtpHost: "smtp.naver.com",
+    domain: "naver.com",
     opItem: "op://AI-Agents/ss-021 naver imap",
   },
 ];
@@ -92,10 +110,104 @@ export interface MailImportResult {
   errors: number;
 }
 
-async function importAccount(
+type FetchedMail = {
+  uid: number;
+  envelope?: {
+    from?: Array<{ address?: string; name?: string }>;
+    subject?: string;
+    date?: Date | string;
+  };
+  internalDate?: Date | string;
+  source?: Buffer;
+};
+
+function firstAddress(v: unknown): string {
+  const obj = v as { value?: Array<{ address?: string }> } | Array<{ value?: Array<{ address?: string }> }> | undefined;
+  const list = Array.isArray(obj) ? obj.flatMap((o) => o.value ?? []) : (obj?.value ?? []);
+  return (list.find((a) => a.address)?.address || "").trim().toLowerCase();
+}
+
+/** IMAP 로 받은 메일 1통 → 메시지 + 메일 정보 */
+async function parseFetched(
+  msg: FetchedMail,
   account: MailAccount,
+  validity: string,
   now: Date,
-): Promise<{ messages: Message[]; firstRun: boolean }> {
+): Promise<{ message: Message; meta: MailMeta } | null> {
+  const from = msg.envelope?.from?.[0];
+  const address = (from?.address || "").trim();
+  if (!address) return null;
+  let body = "";
+  let html: string | null = null;
+  let htmlTruncated = 0;
+  let rfcId = "";
+  let refs = "";
+  let replyTo = "";
+  if (msg.source) {
+    const cut = msg.source.length >= SOURCE_MAX_BYTES;
+    try {
+      const parsed = await simpleParser(msg.source);
+      let plain = parsed.text || "";
+      // 텍스트 본문 없이 HTML 만 있는 메일은 HTML 에서 글자만 뽑는다
+      if (!plain.trim() && typeof parsed.html === "string") {
+        plain = htmlToText(parsed.html, {
+          wordwrap: false,
+          selectors: [
+            { selector: "img", format: "skip" },
+            { selector: "a", options: { ignoreHref: true } },
+            { selector: "style", format: "skip" },
+          ],
+        });
+      }
+      body = plain.replace(/\r/g, "").replace(/\n{3,}/g, "\n\n").trim();
+      rfcId = parsed.messageId || "";
+      refs = Array.isArray(parsed.references) ? parsed.references.join(" ") : parsed.references || "";
+      replyTo = firstAddress(parsed.replyTo);
+      if (typeof parsed.html === "string" && parsed.html.trim()) {
+        if (cut || parsed.html.length > HTML_MAX_CHARS) htmlTruncated = 1;
+        else html = parsed.html;
+      }
+    } catch {
+      body = "";
+    }
+  }
+  if (body.length > BODY_MAX_CHARS) body = `${body.slice(0, BODY_MAX_CHARS)}\n…(이하 생략)`;
+  const subject = (msg.envelope?.subject || "(제목 없음)").trim();
+  const date = msg.internalDate
+    ? new Date(msg.internalDate)
+    : msg.envelope?.date
+      ? new Date(msg.envelope.date)
+      : now;
+  const id = `mail_${account.key}_${validity}_${msg.uid}`;
+  const chatId = mailChatId(address);
+  return {
+    message: {
+      id,
+      chat_id: chatId,
+      text: body ? `[${subject}]\n\n${body}` : `[${subject}]`,
+      sender_id: address.toLowerCase(),
+      sender_name: from?.name || address,
+      is_from_me: false,
+      timestamp: toIso(date),
+      type: "text",
+    },
+    meta: {
+      message_id: id,
+      chat_id: chatId,
+      account: account.key,
+      subject,
+      from_addr: address.toLowerCase(),
+      from_name: from?.name || "",
+      reply_to: replyTo,
+      rfc_message_id: rfcId,
+      refs,
+      html,
+      html_truncated: htmlTruncated,
+    },
+  };
+}
+
+async function openClient(account: MailAccount): Promise<ImapFlow> {
   const [user, pass] = await Promise.all([
     readOpSecret(`${account.opItem}/username`),
     readOpSecret(`${account.opItem}/password`),
@@ -109,13 +221,44 @@ async function importAccount(
     socketTimeout: 60_000,
   });
   await client.connect();
+  return client;
+}
+
+async function fetchParsed(
+  client: ImapFlow,
+  uids: number[],
+  account: MailAccount,
+  validity: string,
+  now: Date,
+): Promise<{ items: Array<{ message: Message; meta: MailMeta }>; maxUid: number }> {
+  const items: Array<{ message: Message; meta: MailMeta }> = [];
+  let maxUid = 0;
+  if (uids.length === 0) return { items, maxUid };
+  for await (const msg of client.fetch(
+    uids,
+    { uid: true, envelope: true, internalDate: true, source: { maxLength: SOURCE_MAX_BYTES } },
+    { uid: true },
+  )) {
+    maxUid = Math.max(maxUid, msg.uid);
+    const got = await parseFetched(msg as FetchedMail, account, validity, now);
+    if (got) items.push(got);
+  }
+  return { items, maxUid };
+}
+
+async function importAccount(
+  account: MailAccount,
+  now: Date,
+): Promise<{ messages: Message[]; metas: MailMeta[]; firstRun: boolean }> {
+  const client = await openClient(account);
   const messages: Message[] = [];
+  const metas: MailMeta[] = [];
   let firstRun = false;
   try {
     const lock = await client.getMailboxLock("INBOX", { readOnly: true });
     try {
       const mailbox = client.mailbox;
-      if (!mailbox) return { messages, firstRun };
+      if (!mailbox) return { messages, metas, firstRun };
       const validity = String(mailbox.uidValidity);
       const cursor = readCursor(account);
       firstRun = !cursor || cursor.validity !== validity;
@@ -131,54 +274,12 @@ async function importAccount(
       const sorted = found.filter((uid) => uid > lastUid).sort((a, b) => a - b);
       // 첫 실행은 최신 BATCH 건만 (오래된 것부터 자르면 나머지가 다음 차례에 새 메일처럼 들어와 안 읽음이 쌓인다)
       const uids = firstRun ? sorted.slice(-BATCH) : sorted.slice(0, BATCH);
-      let maxUid = lastUid;
-      if (uids.length > 0) {
-        for await (const msg of client.fetch(
-          uids,
-          {
-            uid: true,
-            envelope: true,
-            internalDate: true,
-            source: { maxLength: SOURCE_MAX_BYTES },
-          },
-          { uid: true },
-        )) {
-          maxUid = Math.max(maxUid, msg.uid);
-          const from = msg.envelope?.from?.[0];
-          const address = (from?.address || "").trim();
-          if (!address) continue;
-          let body = "";
-          if (msg.source) {
-            try {
-              const parsed = await simpleParser(msg.source);
-              body = (parsed.text || "")
-                .replace(/\r/g, "")
-                .replace(/\n{3,}/g, "\n\n")
-                .trim();
-            } catch {
-              body = "";
-            }
-          }
-          if (body.length > BODY_MAX_CHARS)
-            body = `${body.slice(0, BODY_MAX_CHARS)}\n…(이하 생략)`;
-          const subject = (msg.envelope?.subject || "(제목 없음)").trim();
-          const date = msg.internalDate
-            ? new Date(msg.internalDate)
-            : msg.envelope?.date
-              ? new Date(msg.envelope.date)
-              : now;
-          messages.push({
-            id: `mail_${account.key}_${validity}_${msg.uid}`,
-            chat_id: mailChatId(address),
-            text: body ? `[${subject}]\n\n${body}` : `[${subject}]`,
-            sender_id: address.toLowerCase(),
-            sender_name: from?.name || address,
-            is_from_me: false,
-            timestamp: toIso(date),
-            type: "text",
-          });
-        }
+      const got = await fetchParsed(client, uids, account, validity, now);
+      for (const it of got.items) {
+        messages.push(it.message);
+        metas.push(it.meta);
       }
+      let maxUid = Math.max(lastUid, got.maxUid);
       // 새 메일이 없어도 첫 실행이면 지금 위치를 기억한다 (다음부터 새 메일만)
       if (firstRun && maxUid === 0)
         maxUid = Math.max(0, Number(mailbox.uidNext ?? 1) - 1);
@@ -190,7 +291,61 @@ async function importAccount(
   } finally {
     await client.logout().catch(() => undefined);
   }
-  return { messages, firstRun };
+  return { messages, metas, firstRun };
+}
+
+/**
+ * 한 번만 도는 채우기 (계정별 mail_backfill_v2_<key>. v2 는 HTML 만 있는 메일의 본문 채우기):
+ * - 이미 가져온 메일은 원문 HTML·답장 헤더만 다시 받아 채운다
+ * - 지메일은 기본 탭의 지난 45일치 중 빠진 메일을 더 가져온다 (읽음 처리, 알림 없음)
+ * 커서(mail_cursor_*)는 건드리지 않는다
+ */
+async function backfillAccount(account: MailAccount, now: Date): Promise<number> {
+  const client = await openClient(account);
+  let added = 0;
+  try {
+    const lock = await client.getMailboxLock("INBOX", { readOnly: true });
+    try {
+      const mailbox = client.mailbox;
+      if (!mailbox) return 0;
+      const validity = String(mailbox.uidValidity);
+      const prefix = `mail_${account.key}_${validity}_`;
+      const known = getDbMessageIdsLike(`${prefix}%`)
+        .map((id) => parseInt(id.slice(prefix.length), 10))
+        .filter(Number.isFinite);
+      const wanted = new Set<number>(known);
+      if (account.gmailQuery) {
+        const since = new Date(now.getTime() - GMAIL_BACKFILL_DAYS * 86_400_000);
+        for (const uid of (await client.search({ since, gmraw: account.gmailQuery }, { uid: true })) || []) wanted.add(uid);
+      }
+      const all = [...wanted].sort((a, b) => a - b);
+      for (let i = 0; i < all.length; i += BATCH) {
+        const got = await fetchParsed(client, all.slice(i, i + BATCH), account, validity, now);
+        const exists = existingMessageIds(got.items.map((it) => it.message.id));
+        const fresh = got.items.filter((it) => !exists.has(it.message.id)).map((it) => it.message);
+        // 이미 있던 메일도 본문을 다시 쓴다 (HTML 만 있던 메일의 빈 본문 채우기)
+        upsertMessages(got.items.map((it) => it.message));
+        upsertMailMeta(got.items.map((it) => it.meta));
+        const rooms = new Map<string, { name: string; lastAt: string }>();
+        for (const m of fresh) {
+          const r = rooms.get(m.chat_id) ?? { name: m.sender_name || m.sender_id, lastAt: m.timestamp };
+          if (m.timestamp > r.lastAt) r.lastAt = m.timestamp;
+          rooms.set(m.chat_id, r);
+        }
+        for (const [chatId, r] of rooms) {
+          upsertSmsChat(chatId, r.name, r.lastAt);
+          // 채워 넣은 지난 메일만 읽음으로 (그 뒤 새로 온 안 읽은 메일은 그대로)
+          markSmsReadUntil(chatId, r.lastAt);
+        }
+        added += fresh.length;
+      }
+    } finally {
+      lock.release();
+    }
+  } finally {
+    await client.logout().catch(() => undefined);
+  }
+  return added;
 }
 
 /** 워커 tick 마다 부른다. 메일 서버는 1분에 한 번만 연다. 알림은 worker_enabled 를 따른다 */
@@ -203,10 +358,16 @@ export async function importMail(
   running = true;
   lastRunAt = now.getTime();
   try {
-    for (const account of ACCOUNTS) {
+    for (const account of MAIL_ACCOUNTS) {
       if ((nextTryAt.get(account.key) ?? 0) > now.getTime()) continue;
-      let got: { messages: Message[]; firstRun: boolean };
+      let got: { messages: Message[]; metas: MailMeta[]; firstRun: boolean };
       try {
+        const backfillKey = `mail_backfill_v2_${account.key}`;
+        if (getSetting(backfillKey) !== "1") {
+          const added = await backfillAccount(account, now);
+          setSetting(backfillKey, "1");
+          console.log(`[mail] ${account.label} 지난 메일 채움 ${added}건`);
+        }
         got = await importAccount(account, now);
         if (getSetting(`mail_error_${account.key}`))
           setSetting(`mail_error_${account.key}`, "");
@@ -226,6 +387,7 @@ export async function importMail(
       }
       if (got.messages.length === 0) continue;
       upsertMessages(got.messages);
+      upsertMailMeta(got.metas);
       const rooms = new Map<
         string,
         { name: string; lastAt: string; items: Message[] }

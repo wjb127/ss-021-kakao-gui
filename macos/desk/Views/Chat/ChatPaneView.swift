@@ -7,6 +7,7 @@ struct ChatPaneView: View {
     let onOpenRestore: () -> Void
 
     @AppStorage("desk.copyDays") private var copyDays: Int = 2
+    @State private var mailReplyTo: String?
     @State private var copyDaysText = ""
     @State private var copyBusy = false
     @State private var bulkDownloading = false
@@ -89,6 +90,15 @@ struct ChatPaneView: View {
                 PlainTextFeedView(room: room, entries: sortedEntries) {
                     inbox.textMode = false
                 }
+            } else if room.channel == .mail {
+                // 메일 방은 말풍선 대신 메일 카드
+                MailFeedView(
+                    inbox: inbox,
+                    room: room,
+                    entries: sortedEntries,
+                    highlightedId: highlightedId ?? activeHit?.id,
+                    replyTo: $mailReplyTo
+                )
             } else {
                 bubbleFeed
             }
@@ -98,12 +108,16 @@ struct ChatPaneView: View {
                 DeskComposerBar(inbox: inbox, room: room)
                     .id(room.id)
             }
+            // 메일 방: 받은 계정으로 답장 (받는 사람·제목은 서버가 정한다)
+            if room.channel == .mail && inbox.admin && inbox.selectedExternal == nil {
+                MailComposerBar(inbox: inbox, room: room, replyTo: $mailReplyTo)
+                    .id(room.id)
+            }
             // 문자 방은 받기만 한다. 답장은 아이폰에서
-            // 메일 방도 받기만 한다. 답장은 지메일·네이버 메일에서
-            if (room.channel == .sms || room.channel == .mail) && inbox.selectedExternal == nil {
+            if room.channel == .sms && inbox.selectedExternal == nil {
                 HStack(spacing: 6) {
                     ChannelBadge(channel: room.channel, size: 15)
-                    Text(room.channel == .mail ? "메일 방은 읽기 전용 · 답장은 지메일·네이버 메일에서" : "문자 방은 읽기 전용 · 답장은 아이폰에서")
+                    Text("문자 방은 읽기 전용 · 답장은 아이폰에서")
                         .font(.system(size: 11.5))
                         .foregroundColor(CraftTheme.textMuted)
                     Spacer()
@@ -116,6 +130,7 @@ struct ChatPaneView: View {
         }
         .background(CraftTheme.chatBg)
         .onChange(of: room.id) { _ in
+            mailReplyTo = nil
             searchQuery = ""
             searchHits = []
             searchIndex = 0

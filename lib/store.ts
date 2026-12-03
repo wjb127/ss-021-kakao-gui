@@ -183,6 +183,82 @@ export function getSmsUnreadCounts(): Map<string, number> {
   return new Map(rows.map((r) => [r.chat_id, r.n]));
 }
 
+// ─── mail_meta (메일 제목·원문 HTML·답장 헤더) ────────────────────────────────
+
+export interface MailMeta {
+  message_id: string;
+  chat_id: string;
+  account: string;
+  subject: string;
+  from_addr: string;
+  from_name: string;
+  reply_to: string;
+  rfc_message_id: string;
+  refs: string;
+  html: string | null;
+  html_truncated: number;
+}
+
+export function upsertMailMeta(rows: MailMeta[]): void {
+  if (rows.length === 0) return;
+  const db = getDb();
+  const stmt = db.prepare(
+    `INSERT INTO mail_meta (message_id, chat_id, account, subject, from_addr, from_name, reply_to, rfc_message_id, refs, html, html_truncated)
+     VALUES (@message_id, @chat_id, @account, @subject, @from_addr, @from_name, @reply_to, @rfc_message_id, @refs, @html, @html_truncated)
+     ON CONFLICT(message_id) DO UPDATE SET
+       subject = excluded.subject, from_addr = excluded.from_addr, from_name = excluded.from_name,
+       reply_to = excluded.reply_to, rfc_message_id = excluded.rfc_message_id, refs = excluded.refs,
+       html = excluded.html, html_truncated = excluded.html_truncated`,
+  );
+  db.transaction((items: MailMeta[]) => {
+    for (const r of items) stmt.run(r);
+  })(rows);
+}
+
+/** 방의 메일 정보 목록 (HTML 본문은 빼고 있는지만) */
+export function getMailMetaForChat(
+  chatId: string,
+): Array<Omit<MailMeta, "html"> & { has_html: number }> {
+  return getDb()
+    .prepare(
+      `SELECT message_id, chat_id, account, subject, from_addr, from_name, reply_to, rfc_message_id, refs,
+              html_truncated, (html IS NOT NULL AND html <> '') AS has_html
+         FROM mail_meta WHERE chat_id = ?`,
+    )
+    .all(chatId) as Array<Omit<MailMeta, "html"> & { has_html: number }>;
+}
+
+export function getMailMeta(messageId: string): MailMeta | null {
+  return (
+    (getDb().prepare("SELECT * FROM mail_meta WHERE message_id = ?").get(messageId) as MailMeta | undefined) ?? null
+  );
+}
+
+/** ID 가 패턴(LIKE)에 맞는 메시지 ID 들 */
+export function getDbMessageIdsLike(pattern: string): string[] {
+  return (getDb().prepare("SELECT id FROM messages WHERE id LIKE ?").all(pattern) as Array<{ id: string }>).map((r) => r.id);
+}
+
+/** 이미 저장된 메시지 ID 들 */
+export function existingMessageIds(ids: string[]): Set<string> {
+  if (ids.length === 0) return new Set();
+  const db = getDb();
+  const out = new Set<string>();
+  const stmt = db.prepare("SELECT id FROM messages WHERE id = ?");
+  for (const id of ids) if (stmt.get(id)) out.add(id);
+  return out;
+}
+
+/** 방의 읽은 시각을 이 시각까지 올린다 (더 최근에 읽은 기록은 그대로) */
+export function markSmsReadUntil(chatId: string, until: string): void {
+  getDb()
+    .prepare(
+      `INSERT INTO sms_reads (chat_id, read_at) VALUES (?, ?)
+       ON CONFLICT(chat_id) DO UPDATE SET read_at = MAX(sms_reads.read_at, excluded.read_at)`,
+    )
+    .run(chatId, until);
+}
+
 export function upsertSmsChat(id: string, displayName: string, lastMessageAt: string): void {
   const db = getDb();
   db.prepare(

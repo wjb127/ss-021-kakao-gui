@@ -6,6 +6,7 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "re
 import type { Chat, Message } from "@/lib/types";
 import { parseKmong } from "@/lib/kmong-parser";
 import ChannelBadge from "./ChannelBadge";
+import { MailMessageCard, MailReplyBar, useMailItems } from "./MailCard";
 
 /** 문자 첨부 중 아직 다운로드 폴더로 옮기지 않은 것 (수집기 사본 ~/.kakaocli/sms-attachments 경로) */
 function smsAttachmentNeedsDownload(m: Pick<Message, "chat_id" | "localFilePath">): boolean {
@@ -465,6 +466,10 @@ export function ChatView({
   messageTarget,
 }: Props) {
   const readOnly = !useIsAdmin();
+  // 메일 방: 메일 카드로 그리고 아래에 답장 입력창
+  const isMailRoom = !!chat?.id?.startsWith("manual_mail_");
+  const mailItems = useMailItems(isMailRoom ? chat?.id : undefined, messages.length);
+  const [mailReplyTo, setMailReplyTo] = useState<{ chatId: string; id: string } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchComposingRef = useRef(false);
@@ -1376,6 +1381,16 @@ export function ChatView({
                           : m.text || `[${m.type}]`}
                       </span>
                     </div>
+                  ) : isMailRoom && chat ? (
+                    <MailMessageCard
+                      message={m}
+                      item={mailItems[m.id]}
+                      chatId={chat.id}
+                      active={isActiveSearchResult}
+                      canReply={!readOnly}
+                      highlight={(t) => (searchTerm ? highlightSearchText(t, searchTerm) : t)}
+                      onReply={(id) => setMailReplyTo({ chatId: chat.id, id })}
+                    />
                   ) : (
                     <div
                       className={`flex ${
@@ -1487,12 +1502,17 @@ export function ChatView({
           문자 방은 읽기 전용 · 답장은 아이폰에서
         </div>
       )}
-      {/* 메일 방도 받기만 한다. 답장은 지메일·네이버 메일에서 */}
-      {!readOnly && chat?.id?.startsWith("manual_mail_") && (
-        <div className="flex items-center gap-2 border-t border-[#D6D8DF] bg-white px-4 py-3 text-xs text-slate-500 shrink-0">
-          <ChannelBadge channel="mail" size={16} />
-          메일 방은 읽기 전용 · 답장은 지메일·네이버 메일에서
-        </div>
+      {/* 메일 방: 받은 계정으로 답장 (서버가 받는 사람·제목을 정한다) */}
+      {!readOnly && isMailRoom && chat && (
+        <MailReplyBar
+          chatId={chat.id}
+          replyTo={mailReplyTo?.chatId === chat.id ? mailReplyTo.id : null}
+          version={messages.length}
+          onSent={() => {
+            setMailReplyTo(null);
+            onRefresh();
+          }}
+        />
       )}
       {/* 임의 생성 채팅(manual_*) 전용 하단 입력창 — Claude로 파싱하여 메시지로 변환 */}
       {/* 문자(manual_sms_*) 방은 수집기가 채우므로 크몽 붙여넣기 입력창을 띄우지 않는다 */}

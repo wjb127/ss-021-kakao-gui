@@ -27,7 +27,7 @@ struct DeskSettings: View {
             }
 
             VStack(alignment: .leading, spacing: 10) {
-                Toggle("카카오톡 답변 전송 허용", isOn: toggle("send_enabled"))
+                Toggle("답변 전송 허용 (카카오톡·메일)", isOn: toggle("send_enabled"))
                 Toggle("백그라운드 워커 활성화", isOn: toggle("worker_enabled"))
                 HStack {
                     Text("확인 주기(초)")

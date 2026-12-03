@@ -325,8 +325,8 @@ export function SettingsModal({
                 onChange={(v) => patch({ claude_skip_permissions: v ? "1" : "0" })}
               />
               <ToggleRow
-                label="카톡 자동발송 (매우 위험)"
-                hint="발송 직전 카톡 채팅창 열고 입력란 포커스 필수"
+                label="카톡·메일 답장 발송 (매우 위험)"
+                hint="카톡은 발송 직전 채팅창 확인, 메일은 받은 계정으로 SMTP 발송. 둘 다 확인창을 거친다"
                 on={settings?.send_enabled === "1"}
                 onChange={(v) => patch({ send_enabled: v ? "1" : "0" })}
               />
