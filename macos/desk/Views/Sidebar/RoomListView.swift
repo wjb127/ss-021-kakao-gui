@@ -205,7 +205,10 @@ struct RoomListView: View {
     }
 
     private var expandedList: some View {
-        VStack(spacing: 0) {
+        // 거르기·정렬은 한 번만 한다. 예전엔 행마다 filteredRooms 를 다시 계산해(마지막 행 확인) '전체'에서 렉이 걸렸다
+        let rooms = filteredRooms
+        let lastRoomId = rooms.last?.id
+        return VStack(spacing: 0) {
             // Sidebar Header
             VStack(spacing: 8) {
                 if inbox.admin {
@@ -297,7 +300,7 @@ struct RoomListView: View {
                 LazyVStack(spacing: 2) {
                     if channelFilter == .external {
                         // 외부 = 크몽·숨고 알림 묶음 + 붙여넣어 만든 수동 대화 방
-                        if filteredExternal.isEmpty && filteredRooms.isEmpty {
+                        if filteredExternal.isEmpty && rooms.isEmpty {
                             Text("열린 외부 알림이 없습니다")
                                 .font(.system(size: 12))
                                 .foregroundColor(CraftTheme.textMuted)
@@ -306,20 +309,20 @@ struct RoomListView: View {
                             ForEach(filteredExternal) { thread in
                                 externalRow(thread)
                             }
-                            ForEach(filteredRooms) { room in
+                            ForEach(rooms) { room in
                                 roomRow(room)
                             }
                         }
-                    } else if filteredRooms.isEmpty {
+                    } else if rooms.isEmpty {
                         Text("일치하는 대화가 없습니다")
                             .font(.system(size: 12))
                             .foregroundColor(CraftTheme.textMuted)
                             .padding(.vertical, 32)
                     } else {
-                        ForEach(filteredRooms) { room in
+                        ForEach(rooms) { room in
                             roomRow(room)
                             // 행 사이 얇은 구분선 (마지막 행 아래는 생략)
-                            if room.id != filteredRooms.last?.id {
+                            if room.id != lastRoomId {
                                 Rectangle()
                                     .fill(CraftTheme.border)
                                     .frame(height: 1)
