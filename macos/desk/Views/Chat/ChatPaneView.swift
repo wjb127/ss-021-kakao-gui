@@ -24,13 +24,10 @@ struct ChatPaneView: View {
     @State private var jumpNonce = 0
     @State private var scrollToBottomNonce = 0
 
-    private var sortedEntries: [Entry] {
-        inbox.entries.sorted { ($0.timestamp, $0.id) < ($1.timestamp, $1.id) }
-    }
+    // 정렬·첨부 목록은 InboxStore 가 메시지가 바뀔 때만 계산해 둔다
+    private var sortedEntries: [Entry] { inbox.sortedEntries }
 
-    private var mediaEntries: [Entry] {
-        sortedEntries.filter { $0.hasMedia }
-    }
+    private var mediaEntries: [Entry] { inbox.mediaEntries }
 
     private var downloadedCount: Int {
         mediaEntries.filter { !($0.localFilePath ?? "").isEmpty }.count

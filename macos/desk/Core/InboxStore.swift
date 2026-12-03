@@ -15,7 +15,19 @@ final class InboxStore: ObservableObject {
     @Published var logged = false
     @Published var currentUser: Identity.User?
     @Published var rooms: [Room] = []
-    @Published var entries: [Entry] = []
+    @Published var entries: [Entry] = [] {
+        // 정렬·첨부 고르기는 메시지가 바뀔 때 한 번만 (대화창이 다시 그려질 때마다 2천여 개를 정렬하면 100~300ms 멈춘다)
+        didSet { recomputeEntryViews() }
+    }
+    /// 시간순으로 정렬한 메시지 (entries 가 바뀔 때만 다시 계산)
+    private(set) var sortedEntries: [Entry] = []
+    /// 그중 사진·파일이 있는 메시지
+    private(set) var mediaEntries: [Entry] = []
+
+    private func recomputeEntryViews() {
+        sortedEntries = entries.sorted { ($0.timestamp, $0.id) < ($1.timestamp, $1.id) }
+        mediaEntries = sortedEntries.filter { $0.hasMedia }
+    }
     @Published var selected: String?
     @Published var issue = ""
     @Published var loading = false
@@ -207,6 +219,7 @@ final class InboxStore: ObservableObject {
             revision = identity.user.revision
 
             let fresh = try JSONDecoder().decode([Room].self, from: await request("/api/chats"))
+            DeskPerf.log("방 목록 새로고침 (\(fresh.count)개, 바뀜 \(fresh != rooms))")
             rooms = fresh
             if !admin {
                 externalThreads = []
@@ -238,6 +251,7 @@ final class InboxStore: ObservableObject {
     }
 
     func selectRoom(_ id: String, jumpToMessageId: String? = nil) {
+        DeskPerf.log("방 열기 (캐시 메시지 \(messageCache[id]?.entries.count ?? 0)개)")
         selectedExternal = nil
         if selected != id {
             selected = id
@@ -271,6 +285,8 @@ final class InboxStore: ObservableObject {
     }
 
     func read(_ id: String?, older: Bool = false, showSpinner: Bool = false, sync: Bool = true) async {
+        DeskPerf.log("메시지 읽기 시작 (older \(older), sync \(sync))")
+        defer { DeskPerf.log("메시지 읽기 끝 (메시지 \(entries.count)개)") }
         guard let id, let room = rooms.first(where: { $0.id == id }) else { return }
         if showSpinner && messageCache[id] == nil {
             messagesLoading = true
