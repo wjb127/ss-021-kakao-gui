@@ -305,7 +305,9 @@ final class InboxStore: ObservableObject {
                 cursor = "&" + (parts.percentEncodedQuery ?? "")
             }
             let encodedRoomId = id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? id
-            let path = "/api/messages?paginated=1&limit=300&chatId=\(encodedRoomId)&memberCount=\(room.member_count)\(cursor)\(sync ? "" : "&sync=0")"
+            // 방을 열 때는 최근 100개만 (그리는 비용이 메시지 수에 비례). 위로 올려 더 불러올 때는 300개씩
+            let limit = older ? 300 : 100
+            let path = "/api/messages?paginated=1&limit=\(limit)&chatId=\(encodedRoomId)&memberCount=\(room.member_count)\(cursor)\(sync ? "" : "&sync=0")"
             let data = try await request(path)
             guard selected == id, !Task.isCancelled else { return }
             let page = try JSONDecoder().decode(MessagePage.self, from: data)
@@ -318,10 +320,12 @@ final class InboxStore: ObservableObject {
             } else if loadedRoom == id, let boundary = page.messages.first?.timestamp, entries.first.map({ $0.timestamp < boundary }) == true {
                 let olderKept = entries.filter { $0.timestamp < boundary }
                 let pageIds = Set(page.messages.map(\.id))
-                entries = olderKept.filter { !pageIds.contains($0.id) && !deletedIds.contains($0.id) } + page.messages
+                let merged = olderKept.filter { !pageIds.contains($0.id) && !deletedIds.contains($0.id) } + page.messages
+                // 동기화 중 2초마다 다시 읽어도 내용이 같으면 대화창을 다시 배치하지 않는다
+                if merged != entries { entries = merged }
             } else {
-                entries = page.messages
-                hasMore = page.hasMore
+                if page.messages != entries { entries = page.messages }
+                if hasMore != page.hasMore { hasMore = page.hasMore }
             }
             totalMessages = page.total ?? entries.count
             syncPending = page.syncPending ?? false
