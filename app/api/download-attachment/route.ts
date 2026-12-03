@@ -7,6 +7,8 @@ import type { NextRequest } from "next/server";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdirSync, existsSync } from "node:fs";
+import { cp, stat } from "node:fs/promises";
+import { getDb } from "@/lib/db";
 import path from "node:path";
 import os from "node:os";
 import { getDownload, recordDownload } from "@/lib/store";
@@ -18,6 +20,36 @@ import {
 const execFileAsync = promisify(execFile);
 
 export const dynamic = "force-dynamic";
+
+const SMS_ATTACHMENT_ROOT = path.join(os.homedir(), ".kakaocli", "sms-attachments");
+
+async function downloadSmsAttachment(chatId: string, messageId: string) {
+  const row = getDb()
+    .prepare("SELECT local_file_path FROM messages WHERE id = ? AND chat_id = ?")
+    .get(messageId, chatId) as { local_file_path: string | null } | undefined;
+  const source = row?.local_file_path ? path.resolve(row.local_file_path) : "";
+  // 이미 다운로드 폴더로 옮겼으면 그 경로를 그대로 돌려준다
+  if (source && source.startsWith(DOWNLOAD_DIR + path.sep) && existsSync(source)) {
+    return NextResponse.json({ path: source, cached: true });
+  }
+  if (!source || !source.startsWith(SMS_ATTACHMENT_ROOT + path.sep) || !existsSync(source)) {
+    return NextResponse.json({ error: "문자 첨부 원본이 없어요." }, { status: 404 });
+  }
+  const chatDir = path.join(DOWNLOAD_DIR, chatId);
+  // 여러 장은 문자별 폴더(<guid>) 그대로, 한 장은 "<guid>_<파일명>" 으로 (이름 겹침 방지)
+  const isDir = (await stat(source)).isDirectory();
+  const target = path.join(
+    chatDir,
+    isDir ? path.basename(source) : `${path.basename(path.dirname(source))}_${path.basename(source)}`,
+  );
+  if (!target.startsWith(chatDir + path.sep)) {
+    return NextResponse.json({ error: "저장 경로 오류" }, { status: 400 });
+  }
+  mkdirSync(chatDir, { recursive: true });
+  await cp(source, target, { recursive: true, force: true });
+  recordDownload({ messageId, chatId, filePath: target, url: "", size: 0 });
+  return NextResponse.json({ path: target, source: "sms" });
+}
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
@@ -157,6 +189,11 @@ async function handlePOST(req: NextRequest) {
           cached: true,
         });
       }
+    }
+
+    // 문자 방: 수집기가 복사해 둔 사본(~/.kakaocli/sms-attachments)을 카톡 다운로드와 같은 폴더로 복사
+    if (chatId.startsWith("manual_sms_")) {
+      return downloadSmsAttachment(chatId, messageId);
     }
 
     const meta = await fetchMessageMeta(chatId, messageId);

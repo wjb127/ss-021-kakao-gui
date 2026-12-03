@@ -99,8 +99,8 @@ async function tick(state: { running: boolean }): Promise<void> {
     // 수집기 DB 문자(SMS·RCS) → 문자 대화방. 워커 ON/OFF 와 무관 (고객 번호 알림만 worker_enabled 를 따름)
     try {
       const r = await importSmsMessages(new Date(), { pollIntervalMs: getPollIntervalMs() });
-      if (r.imported > 0 || r.pushed > 0) {
-        console.log(`[worker] 문자 가져옴 ${r.imported}건 (대화방 ${r.chats}, 알림 ${r.pushed})`);
+      if (r.imported > 0 || r.pushed > 0 || r.attachments > 0) {
+        console.log(`[worker] 문자 가져옴 ${r.imported}건 (대화방 ${r.chats}, 알림 ${r.pushed}, 첨부 ${r.attachments})`);
       }
     } catch (e) {
       console.error("[worker] 문자 가져오기 에러:", e);

@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 // 인박스 수집기: macOS 알림 DB 를 3초마다 읽어 크몽·숨고·카톡 알림을 수집기 전용 DB 에 쌓는다.
 // 메시지 앱 DB(아이폰 문자 전달)는 30초마다 읽어 문자(SMS·RCS)를 쌓는다.
@@ -15,7 +16,7 @@ let smsInterval: Double = 30
 let smsBackfillDays: Double = 30
 /// 연락처 이름 표를 다시 읽는 주기
 let contactsInterval: Double = 600
-let version = "2"
+let version = "3"
 
 func log(_ message: String) {
     FileHandle.standardError.write(Data("[inbox-collector] \(message)\n".utf8))
@@ -60,12 +61,69 @@ final class Collector {
                 cursor = next
                 if !full { break }
             }
+            copySmsAttachments(now: now)
             store.setMeta("sms_error", "")
             return saved
         } catch {
             store.setMeta("sms_error", String(describing: error))
             return -1
         }
+    }
+
+    /// 문자 첨부 원본을 인박스가 읽을 수 있는 곳(~/.kakaocli/sms-attachments/<guid>/)으로 복사한다.
+    /// 인박스 서버는 전체 디스크 접근 권한이 없어 메시지 앱 폴더를 직접 못 읽는다.
+    /// 아직 안 받아진 파일이 있으면 하루 동안은 다음 주기에 다시 시도하고, 그 뒤엔 있는 것만 남긴다
+    func copySmsAttachments(now: Double) {
+        let root = NSHomeDirectory() + "/.kakaocli/sms-attachments"
+        let fm = FileManager.default
+        for item in store.smsPendingAttachments(limit: 50) {
+            guard let files = try? smsSource.attachments(messageRowId: item.rowId) else { continue }
+            let ready = files.filter { fm.fileExists(atPath: $0.path) }
+            if ready.count < files.count && now - item.at < 86_400 { continue }
+            let safe = item.guid.replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
+            let dir = "\(root)/\(safe)"
+            try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            var saved: [[String: Any]] = []
+            for (index, file) in ready.enumerated() {
+                var name = (file.name as NSString).lastPathComponent
+                    .replacingOccurrences(of: "[/:]", with: "_", options: .regularExpression)
+                if name.isEmpty || name.hasPrefix(".") { name = "file\(index)" }
+                var mime = file.mime
+                var dest = "\(dir)/\(index)_\(name)"
+                try? fm.removeItem(atPath: dest)
+                // 아이폰 사진(HEIC)은 브라우저·미리보기가 못 여는 곳이 있어 JPEG 로 바꿔 둔다
+                if mime == "image/heic" || name.lowercased().hasSuffix(".heic") {
+                    let jpeg = (dest as NSString).deletingPathExtension + ".jpg"
+                    if Self.convertToJPEG(from: file.path, to: jpeg) {
+                        dest = jpeg
+                        mime = "image/jpeg"
+                    } else {
+                        try? fm.copyItem(atPath: file.path, toPath: dest)
+                    }
+                } else {
+                    do { try fm.copyItem(atPath: file.path, toPath: dest) } catch { continue }
+                }
+                let size = (try? fm.attributesOfItem(atPath: dest)[.size] as? Int) ?? 0
+                saved.append(["path": dest, "name": (dest as NSString).lastPathComponent, "mime": mime, "size": size])
+            }
+            guard let data = try? JSONSerialization.data(withJSONObject: saved),
+                  let json = String(data: data, encoding: .utf8) else { continue }
+            try? store.saveSmsAttachments(guid: item.guid, filesJSON: json, now: now)
+        }
+    }
+
+    static func convertToJPEG(from source: String, to dest: String) -> Bool {
+        guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: source) as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(src, 0, nil),
+              let out = CGImageDestinationCreateWithURL(URL(fileURLWithPath: dest) as CFURL, "public.jpeg" as CFString, 1, nil)
+        else { return false }
+        let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil)
+        var options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.9]
+        if let orientation = (props as? [CFString: Any])?[kCGImagePropertyOrientation] {
+            options[kCGImagePropertyOrientation] = orientation
+        }
+        CGImageDestinationAddImage(out, image, options as CFDictionary)
+        return CGImageDestinationFinalize(out)
     }
 
     /// 한 번 읽는다. 돌려주는 값은 채널별 저장 건수 (내용 없음)

@@ -66,6 +66,14 @@ final class CollectorStore {
               collected_at REAL NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_sms_collected ON sms_messages(collected_at);
+            -- 문자 첨부. 메시지 앱 원본을 ~/.kakaocli/sms-attachments/<guid>/ 로 복사한 목록(JSON).
+            -- id = 인박스 첨부 가져오기 커서
+            CREATE TABLE IF NOT EXISTS sms_attachments (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              guid TEXT NOT NULL UNIQUE,
+              files TEXT NOT NULL,
+              collected_at REAL NOT NULL
+            );
             """
         )
     }
@@ -118,6 +126,29 @@ final class CollectorStore {
                 [String(cursor)]
             )
         }
+    }
+
+    /// 첨부를 아직 복사하지 않은 문자 (guid, 메시지 ROWID, 받은 시각)
+    func smsPendingAttachments(limit: Int) -> [(guid: String, rowId: Int64, at: Double)] {
+        let rows = (try? db.rows(
+            """
+            SELECT s.guid AS guid, s.row_id AS row_id, s.at AS at FROM sms_messages s
+            WHERE s.has_attachment = 1 AND NOT EXISTS (SELECT 1 FROM sms_attachments a WHERE a.guid = s.guid)
+            ORDER BY s.id LIMIT ?
+            """,
+            [limit]
+        )) ?? []
+        return rows.compactMap { row in
+            guard let guid = row["guid"] as? String, let rowId = row["row_id"] as? Int64 else { return nil }
+            return (guid, rowId, row["at"] as? Double ?? 0)
+        }
+    }
+
+    func saveSmsAttachments(guid: String, filesJSON: String, now: Double) throws {
+        _ = try db.run(
+            "INSERT OR IGNORE INTO sms_attachments(guid, files, collected_at) VALUES(?, ?, ?)",
+            [guid, filesJSON, now]
+        )
     }
 
     func prune(now: Double) {

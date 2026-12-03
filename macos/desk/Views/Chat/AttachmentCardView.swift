@@ -292,7 +292,7 @@ enum MediaActions {
         case .primary, .open:
             if entry.isPhoto {
                 inbox.toastMessage = nil
-                QuickLookPreviewCoordinator.shared.preview(files)
+                inbox.photoViewer = PhotoViewerState(files: files, index: 0)
             } else if let first = files.first {
                 NSWorkspace.shared.open(first)
             }

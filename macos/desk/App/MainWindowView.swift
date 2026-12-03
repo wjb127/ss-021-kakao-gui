@@ -53,6 +53,11 @@ struct MainWindowView: View {
                 }
             }
 
+            if let viewer = inbox.photoViewer, !viewer.files.isEmpty {
+                PhotoViewerOverlay(inbox: inbox, state: viewer)
+                    .transition(.opacity)
+            }
+
             if let toast = inbox.toastMessage {
                 DeskToast(message: toast, style: inbox.toastStyle)
                     .padding(.bottom, 24)
@@ -60,6 +65,7 @@ struct MainWindowView: View {
             }
         }
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: inbox.toastMessage)
+        .animation(.easeOut(duration: 0.15), value: inbox.photoViewer == nil)
         .background(CraftTheme.windowBg)
         .preferredColorScheme(.light)
         .tint(CraftTheme.accent)

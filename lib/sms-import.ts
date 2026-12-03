@@ -7,6 +7,7 @@
 import Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
+import path from "node:path";
 import { collectorDbPath } from "./external-import";
 import {
   getCategories,
@@ -19,6 +20,7 @@ import { sendPush } from "./telegram";
 import type { Message } from "./types";
 
 const CURSOR_KEY = "sms_import_cursor";
+const ATTACHMENT_CURSOR_KEY = "sms_attachment_cursor";
 const BATCH_SIZE = 1000;
 /** 이보다 오래된 문자는 알리지 않는다 (첫 가져오기 30일치·서버 재시작 때 알림 폭주 방지) */
 const DEFAULT_NOTIFY_MAX_AGE_MS = 10 * 60 * 1000;
@@ -119,20 +121,101 @@ function readRows(): { rows: SmsRow[]; lastId: number } | null {
   }
 }
 
+interface AttachmentRow {
+  id: number;
+  guid: string;
+  files: string;
+  chat_key: string | null;
+  handle: string | null;
+  name: string | null;
+  text: string | null;
+  is_from_me: number | null;
+  at: number | null;
+}
+
+interface AttachmentFile {
+  path: string;
+  name: string;
+  mime: string;
+  size: number;
+}
+
+/** 수집기가 복사해 둔 문자 첨부(sms_attachments)를 사진·파일 메시지로 가져온다.
+ *  본문 없는 첨부 문자는 같은 ID(sms_<guid>)의 "[사진·파일]" 자리표시를 사진 메시지로 바꾸고,
+ *  본문이 있으면 sms_<guid>_att 로 따로 둔다. 여러 장이면 폴더 경로를 넣는다(카톡 여러 장 사진과 같은 꼴) */
+function importAttachments(): number {
+  const dbPath = collectorDbPath();
+  if (!existsSync(dbPath)) return 0;
+  const db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: 1000 });
+  let rows: AttachmentRow[];
+  try {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sms_attachments'").get())
+      return 0;
+    const raw = parseInt(getSetting(ATTACHMENT_CURSOR_KEY) ?? "0", 10);
+    let cursor = Number.isFinite(raw) && raw > 0 ? raw : 0;
+    const maxId = (db.prepare("SELECT COALESCE(MAX(id), 0) AS m FROM sms_attachments").get() as { m: number }).m;
+    if (maxId < cursor) cursor = 0;
+    rows = db
+      .prepare(
+        `SELECT a.id, a.guid, a.files, s.chat_key, s.handle, s.name, s.text, s.is_from_me, s.at
+         FROM sms_attachments a LEFT JOIN sms_messages s ON s.guid = a.guid
+         WHERE a.id > ? ORDER BY a.id LIMIT ?`,
+      )
+      .all(cursor, BATCH_SIZE) as AttachmentRow[];
+  } finally {
+    db.close();
+  }
+  if (rows.length === 0) return 0;
+
+  const messages: Message[] = [];
+  for (const row of rows) {
+    if (!row.chat_key || row.at == null) continue;
+    let files: AttachmentFile[] = [];
+    try {
+      files = JSON.parse(row.files) as AttachmentFile[];
+    } catch {
+      files = [];
+    }
+    files = files.filter((f) => f && typeof f.path === "string" && existsSync(f.path));
+    if (files.length === 0) continue;
+    const timestamp = toIso(row.at);
+    if (!timestamp) continue;
+    const allImages = files.every((f) => (f.mime || "").startsWith("image/"));
+    const type = allImages ? "photo" : files.length === 1 && (files[0].mime || "").startsWith("video/") ? "video" : "file";
+    const number = row.handle || row.chat_key;
+    const isFromMe = row.is_from_me === 1;
+    messages.push({
+      id: row.text ? `sms_${row.guid}_att` : `sms_${row.guid}`,
+      chat_id: smsChatId(row.chat_key),
+      text: type === "photo" ? (files.length > 1 ? `사진 ${files.length}장` : "사진") : type === "video" ? "동영상" : files[0].name,
+      sender_id: isFromMe ? "me" : normalizeSmsKey(number) || number,
+      sender_name: isFromMe ? undefined : row.name || formatPhone(number),
+      is_from_me: isFromMe,
+      timestamp,
+      type,
+      localFilePath: files.length === 1 ? files[0].path : path.dirname(files[0].path),
+    });
+  }
+  if (messages.length > 0) upsertMessages(messages);
+  setSetting(ATTACHMENT_CURSOR_KEY, String(rows[rows.length - 1].id));
+  return messages.length;
+}
+
 export interface SmsImportResult {
   imported: number;
   chats: number;
   pushed: number;
+  attachments: number;
 }
 
 /** 한 번 가져온다. 워커 tick 마다 worker_enabled 와 무관하게 부른다 (알림만 worker_enabled 를 따른다) */
-export async function importSmsMessages(
+async function importSmsText(
   now: Date = new Date(),
   opts: { pollIntervalMs?: number } = {},
 ): Promise<SmsImportResult> {
   // 폴링 주기가 길면(최대 600초) 그 2배까지 늘린다 (external-import 와 같은 규칙)
   const maxAgeMs = Math.max(DEFAULT_NOTIFY_MAX_AGE_MS, 2 * (opts.pollIntervalMs ?? 0));
-  const result: SmsImportResult = { imported: 0, chats: 0, pushed: 0 };
+  const result: SmsImportResult = { imported: 0, chats: 0, pushed: 0, attachments: 0 };
   const read = readRows();
   if (!read) return result;
   if (read.rows.length === 0) {
@@ -204,6 +287,21 @@ export async function importSmsMessages(
     });
     if (sent) result.pushed += 1;
     else console.error("[sms] 텔레그램 알림 실패");
+  }
+  return result;
+}
+
+/** 한 번 가져온다. 워커 tick 마다 worker_enabled 와 무관하게 부른다 (알림만 worker_enabled 를 따른다).
+ *  첨부는 본문 다음에 가져온다 (같은 ID 의 자리표시 글이 사진 메시지를 덮어쓰지 않게) */
+export async function importSmsMessages(
+  now: Date = new Date(),
+  opts: { pollIntervalMs?: number } = {},
+): Promise<SmsImportResult> {
+  const result = await importSmsText(now, opts);
+  try {
+    result.attachments = importAttachments();
+  } catch (e) {
+    console.error("[sms] 첨부 가져오기 실패:", e instanceof Error ? e.name : "unknown");
   }
   return result;
 }

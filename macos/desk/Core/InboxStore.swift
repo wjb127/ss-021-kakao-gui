@@ -47,6 +47,8 @@ final class InboxStore: ObservableObject {
     @Published var jumpTarget: (roomId: String, messageId: String, nonce: Int)?
     @Published var composerInsertText: String?
     @Published var toastMessage: String?
+    /// 사진 크게 보기 (nil 이면 닫힘)
+    @Published var photoViewer: PhotoViewerState?
     @Published var toastStyle: ToastStyle = .success
     // -deskOpenChat 실행 인자. 첫 방 선택에 한 번 쓰고 비운다
     private var launchChatPending: String? = UserDefaults.standard.string(forKey: "deskOpenChat")

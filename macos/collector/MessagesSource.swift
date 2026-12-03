@@ -71,6 +71,34 @@ final class MessagesSource {
         return rows.compactMap(Self.decode)
     }
 
+    /// 문자 한 건의 첨부 파일 (메시지 앱이 받아 둔 원본 경로)
+    struct AttachmentFile {
+        let path: String
+        let name: String
+        let mime: String
+    }
+
+    /// 메시지 ROWID 의 첨부 목록. 파일이 아직 안 받아졌으면 path 가 비어 있지 않아도 파일이 없을 수 있다
+    func attachments(messageRowId: Int64) throws -> [AttachmentFile] {
+        let db = try SQLiteDB(path: path, readOnly: true)
+        let rows = try db.rows(
+            """
+            SELECT a.filename AS filename, a.transfer_name AS name, a.mime_type AS mime, a.uti AS uti
+            FROM message_attachment_join j JOIN attachment a ON a.ROWID = j.attachment_id
+            WHERE j.message_id = ? ORDER BY a.ROWID
+            """,
+            [messageRowId]
+        )
+        return rows.compactMap { row in
+            guard let raw = row["filename"] as? String, !raw.isEmpty else { return nil }
+            let full = raw.hasPrefix("~") ? NSHomeDirectory() + raw.dropFirst() : raw
+            let name = (row["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? URL(fileURLWithPath: full).lastPathComponent
+            var mime = row["mime"] as? String ?? ""
+            if mime.isEmpty, (row["uti"] as? String ?? "").contains("heic") { mime = "image/heic" }
+            return AttachmentFile(path: full, name: name, mime: mime)
+        }
+    }
+
     static func decode(_ row: [String: Any]) -> SmsRecord? {
         guard let rowId = row["rowid"] as? Int64,
               let guid = row["guid"] as? String,

@@ -263,7 +263,18 @@ struct Entry: Decodable, Identifiable, Equatable {
         isPhoto || ["file", "video", "audio"].contains(type) || attachment?.url != nil || localFilePath != nil
     }
 
+    /// 문자 방 첨부: 수집기 사본이 있어 말풍선에 바로 보이고, '다운로드'로 다운로드 폴더에 복사한다
+    var isSmsAttachment: Bool {
+        (chat_id ?? "").hasPrefix("manual_sms_") && !(localFilePath ?? "").isEmpty
+    }
+
+    /// 다운로드 폴더(~/Downloads/kakao-inbox)로 아직 안 옮긴 문자 첨부
+    var smsNeedsDownload: Bool {
+        isSmsAttachment && !(localFilePath ?? "").hasPrefix(NSHomeDirectory() + "/Downloads/")
+    }
+
     var hasDownloadUrl: Bool {
+        if isSmsAttachment { return true }
         if let url = attachment?.url, !url.isEmpty { return true }
         if let urls = attachment?.imageUrls, !urls.isEmpty { return true }
         return false

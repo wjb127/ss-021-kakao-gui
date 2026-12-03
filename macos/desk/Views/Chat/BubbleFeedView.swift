@@ -828,6 +828,8 @@ private func mediaActionLine(entry: Entry, textColor: NSColor) -> NSAttributedSt
         button("폴더", "reveal"); text(gap, meta, muted)
         button("경로복사", "copypath")
         if entry.isPhoto { text(gap, meta, muted); button("사진복사", "copyimage") }
+        // 문자 첨부는 수집기 사본으로 보이는 중 → 카톡처럼 다운로드 폴더에 받을 수 있게
+        if entry.smsNeedsDownload { text(gap, meta, muted); button("다운로드", "download") }
         if let path = entry.localFilePath {
             text("\u{2028}" + URL(fileURLWithPath: path).lastPathComponent, meta, muted)
         }
