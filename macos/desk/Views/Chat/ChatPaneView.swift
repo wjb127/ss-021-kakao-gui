@@ -37,7 +37,8 @@ struct ChatPaneView: View {
 
     private var downloadableEntries: [Entry] {
         mediaEntries
-            .filter { ($0.localFilePath ?? "").isEmpty && $0.hasDownloadUrl }
+            // 문자 첨부는 사본이 있어도 다운로드 폴더로 아직 안 옮겼으면 대상
+            .filter { (($0.localFilePath ?? "").isEmpty && $0.hasDownloadUrl) || $0.smsNeedsDownload }
             .sorted { $0.timestamp > $1.timestamp }
     }
 

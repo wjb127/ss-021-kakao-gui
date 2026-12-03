@@ -6,6 +6,15 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "re
 import type { Chat, Message } from "@/lib/types";
 import { parseKmong } from "@/lib/kmong-parser";
 import ChannelBadge from "./ChannelBadge";
+
+/** 문자 첨부 중 아직 다운로드 폴더로 옮기지 않은 것 (수집기 사본 ~/.kakaocli/sms-attachments 경로) */
+function smsAttachmentNeedsDownload(m: Pick<Message, "chat_id" | "localFilePath">): boolean {
+  return (
+    String(m.chat_id).startsWith("manual_sms_") &&
+    !!m.localFilePath &&
+    m.localFilePath.includes("/.kakaocli/sms-attachments/")
+  );
+}
 import { channelOf } from "@/lib/channel";
 import { copyDeferredText } from "@/lib/clipboard";
 import { mergeExportMessages } from "@/lib/message-attachments";
@@ -230,6 +239,8 @@ function MediaMessage({
   const filename = localPath ? localPath.split("/").pop() : message.attachment?.name || (message.type === "file" ? message.text : null);
   const urlCount = attachmentUrlCount(message);
   const hasUrl = hasDownloadUrl(message);
+  // 문자 첨부는 수집기 사본으로 보이는 중 → 카톡처럼 다운로드 폴더(~/Downloads/kakao-inbox)에 받을 수 있게
+  const smsNeedsDownload = smsAttachmentNeedsDownload({ ...message, localFilePath: localPath });
 
   async function handleOpen() {
     if (!localPath) return;
@@ -351,6 +362,17 @@ function MediaMessage({
             >
               {copiedPath ? "경로복사됨" : "경로복사"}
             </button>
+            {smsNeedsDownload && (
+              <button
+                data-admin-only
+                onClick={handleDownload}
+                disabled={downloading}
+                className={`text-[10px] px-1.5 py-0.5 rounded transition-colors ${btnBase} disabled:opacity-60`}
+                title="다운로드 폴더(kakao-inbox)에 저장"
+              >
+                {downloading ? "다운중…" : "다운로드"}
+              </button>
+            )}
             {partialDownload && (
               <button
                 onClick={handleDownload}
@@ -650,7 +672,11 @@ export function ChatView({
   const mediaMessages = sorted.filter(isMediaMessage);
   const downloadedMediaCount = mediaMessages.filter((m) => !!m.localFilePath).length;
   const downloadableMessages = mediaMessages
-    .filter((m) => !m.localFilePath && hasDownloadUrl(m) && !bulkFailedIds.has(m.id))
+    .filter(
+      (m) =>
+        ((!m.localFilePath && hasDownloadUrl(m)) || smsAttachmentNeedsDownload(m)) &&
+        !bulkFailedIds.has(m.id),
+    )
     .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
   const downloadBatch = downloadableMessages.slice(0, 20);
 

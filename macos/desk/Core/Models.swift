@@ -270,7 +270,7 @@ struct Entry: Decodable, Identifiable, Equatable {
 
     /// 다운로드 폴더(~/Downloads/kakao-inbox)로 아직 안 옮긴 문자 첨부
     var smsNeedsDownload: Bool {
-        isSmsAttachment && !(localFilePath ?? "").hasPrefix(NSHomeDirectory() + "/Downloads/")
+        isSmsAttachment && (localFilePath ?? "").contains("/.kakaocli/sms-attachments/")
     }
 
     var hasDownloadUrl: Bool {
