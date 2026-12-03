@@ -500,7 +500,8 @@ export function ChatList({
               const n = unreadByChannel.get(c.value) ?? 0;
               return (
                 <option key={c.value} value={c.value} disabled={!c.connected}>
-                  {!c.connected ? `${c.title} (연결 전)` : n > 0 ? `${c.title} (${n})` : c.title}
+                  {/* 모든 채널(안 고른 상태)은 닫혔을 때 '채널'로 보이게 */}
+                  {!c.connected ? `${c.title} (연결 전)` : c.value === "all" ? (n > 0 ? `채널 (${n})` : "채널") : n > 0 ? `${c.title} (${n})` : c.title}
                 </option>
               );
             })}

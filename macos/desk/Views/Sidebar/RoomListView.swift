@@ -147,6 +147,13 @@ struct RoomListView: View {
         return n > 0 ? "\(channel.title)  \(n)" : channel.title
     }
 
+    // 닫힌 메뉴 글자: 모든 채널이면 '채널', 고르면 채널 이름 (안 읽은 방이 있으면 숫자)
+    private var channelLabel: String {
+        if channelFilter == .all { return "채널" }
+        let n = channelFilter == .external ? 0 : unreadRooms(channelFilter)
+        return n > 0 ? "\(channelFilter.title) \(n)" : channelFilter.title
+    }
+
     // 채널 드롭다운: 지금 "전체 단계 / 안 읽음" 줄 맨 앞
     private var channelMenu: some View {
         Menu {
@@ -164,27 +171,17 @@ struct RoomListView: View {
                 if ch == .all { Divider() }
             }
         } label: {
-            HStack(spacing: 5) {
-                ChannelBadge(channel: channelFilter, size: 15)
-                Text(channelFilter.title)
+            // 메뉴 단추 안에서는 색 아이콘·여러 글자가 안 그려져서 '전체 단계' 메뉴와 같은 글자 + 화살표 구조로 둔다
+            HStack {
+                Text(channelLabel)
                     .font(.system(size: 11.5))
-                    .foregroundColor(CraftTheme.textPrimary)
-                    .lineLimit(1)
-                let n = channelFilter == .external ? 0 : unreadRooms(channelFilter)
-                if n > 0 {
-                    Text(n > 99 ? "99+" : String(n))
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 4)
-                        .frame(minWidth: 15, minHeight: 15)
-                        .background(CraftTheme.badgeRed, in: Capsule())
-                }
-                Spacer(minLength: 2)
+                    .foregroundColor(channelFilter == .all ? CraftTheme.textSecondary : CraftTheme.textPrimary)
+                Spacer()
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundColor(CraftTheme.textMuted)
             }
-            .padding(.horizontal, 7)
+            .padding(.horizontal, 8)
             .frame(height: 26)
             .background(CraftTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6).stroke(CraftTheme.border, lineWidth: 1))
