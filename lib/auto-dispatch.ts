@@ -46,6 +46,16 @@ export function isAutoDispatchOn(): boolean {
   return getSetting("auto_dispatch_enabled") === "1";
 }
 
+/** 자동 처리를 허용한 방 (설정 auto_dispatch_chats, 쉼표로 구분). 비어 있으면 어떤 방도 처리하지 않는다 */
+export function autoDispatchChats(): Set<string> {
+  return new Set(
+    (getSetting("auto_dispatch_chats") || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
+}
+
 function channelLabel(chatId: string): string {
   if (chatId.startsWith("manual_sms_")) return "문자";
   if (chatId.startsWith("manual_mail_")) return "메일";
@@ -60,6 +70,8 @@ export function noteClientIncoming(
   now: Date = new Date(),
 ): void {
   if (!isAutoDispatchOn()) return;
+  // 고객 방 전체가 아니라 허용 목록에 넣은 방만
+  if (!autoDispatchChats().has(chatId)) return;
   try {
     if (enqueueAutoDispatch(chatId, roomName, now)) {
       console.log(

@@ -334,7 +334,7 @@ export function SettingsModal({
               />
               <ToggleRow
                 label="고객 메시지 자동 처리"
-                hint="고객 방에 카톡·문자·메일이 오면 5분 모은 뒤, 연결된 프로젝트 Claude 세션에 /st (세션 없으면 새로 띄워 /km)"
+                hint="허용한 고객 방에 카톡·문자·메일이 오면 5분 모은 뒤, 연결된 프로젝트 Claude 세션에 /st (세션 없으면 새로 띄워 /km)"
                 on={settings?.auto_dispatch_enabled === "1"}
                 onChange={(v) => patch({ auto_dispatch_enabled: v ? "1" : "0" })}
               />

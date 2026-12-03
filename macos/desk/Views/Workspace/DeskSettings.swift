@@ -30,7 +30,7 @@ struct DeskSettings: View {
                 Toggle("답변 전송 허용 (카카오톡·메일)", isOn: toggle("send_enabled"))
                 Toggle("백그라운드 워커 활성화", isOn: toggle("worker_enabled"))
                 // 고객 방 새 메시지를 5분 모아 프로젝트 Claude 세션에 /st (세션 없으면 새로 띄워 /km)
-                Toggle("고객 메시지 자동 처리", isOn: toggle("auto_dispatch_enabled"))
+                Toggle("고객 메시지 자동 처리 (허용한 방만)", isOn: toggle("auto_dispatch_enabled"))
                 Toggle("자동 처리 때 배포까지 (끄면 배포는 내가 승인)", isOn: toggle("auto_deploy_enabled"))
                     .disabled(values["auto_dispatch_enabled"] != "1")
                 HStack {
