@@ -408,21 +408,10 @@ struct ChatPaneView: View {
                 )
                 .overlay(alignment: .bottomTrailing) {
                     if !sortedEntries.isEmpty {
-                        Button {
+                        ScrollToBottomButton {
                             highlightedId = nil
                             scrollToBottomNonce += 1
-                        } label: {
-                            Image(systemName: "arrow.down")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundColor(CraftTheme.textPrimary)
-                                .frame(width: 32, height: 32)
-                                .background(CraftTheme.surfaceElevated, in: Circle())
-                                .overlay(Circle().stroke(CraftTheme.borderStrong, lineWidth: 1))
-                                .shadow(color: Color.black.opacity(0.08), radius: 4, y: 2)
                         }
-                        .buttonStyle(.plain)
-                        .help("최신 메시지로 이동")
-                        .padding(14)
                     }
                 }
             }

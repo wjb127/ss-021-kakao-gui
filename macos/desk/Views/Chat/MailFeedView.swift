@@ -69,6 +69,14 @@ struct MailFeedView: View {
                 .padding(.vertical, 14)
             }
             .background(CraftTheme.chatBg)
+            .overlay(alignment: .bottomTrailing) {
+                // 말풍선 화면과 같은 '최신 메시지로 이동' 버튼
+                if let last = entries.last {
+                    ScrollToBottomButton {
+                        withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                    }
+                }
+            }
             .onAppear { if let last = entries.last { proxy.scrollTo(last.id, anchor: .bottom) } }
             .onChange(of: entries.count) { _ in
                 if let last = entries.last { proxy.scrollTo(last.id, anchor: .bottom) }
