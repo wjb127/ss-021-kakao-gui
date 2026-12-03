@@ -13,6 +13,8 @@ struct RoomListView: View {
     @ObservedObject private var stageColors = StageColors.shared
     @AppStorage("desk.sidebarCollapsed") private var collapsed = false
     @State private var catFilter: RoomCategoryFilter = .client
+    // 성능 측정: 탭을 누른 시각 (화면 반영까지 걸린 시간을 ~/.kakaocli/desk-perf.log 에 남긴다)
+    @State private var filterTapAt: CFAbsoluteTime?
     // 채널 드롭다운 (모든 채널·카카오톡·문자·텔레그램·메일·외부). 외부는 관리자만
     @State private var channelFilter: MessageChannel = .all
     @State private var query = ""
@@ -215,6 +217,8 @@ struct RoomListView: View {
                     HStack(spacing: 2) {
                         ForEach(RoomCategoryFilter.allCases, id: \.self) { tab in
                             Button {
+                                filterTapAt = CFAbsoluteTimeGetCurrent()
+                                DeskPerf.log("탭 누름 \(tab.rawValue) (방 \(inbox.rooms.count)개)")
                                 catFilter = tab
                             } label: {
                                 Text(tab.rawValue)
@@ -355,6 +359,11 @@ struct RoomListView: View {
                 inbox.externalDetail = nil
                 if let first = filteredRooms.first { inbox.selectRoom(first.id) }
             }
+        }
+        .task(id: catFilter) {
+            guard let t = filterTapAt else { return }
+            filterTapAt = nil
+            DeskPerf.log("화면 반영 \(catFilter.rawValue) \(DeskPerf.ms(since: t))ms")
         }
         .task(id: channelFilter) {
             // 외부 보기일 때만 /api/external 을 15초마다 읽는다 (관리자만 — loadExternal 안에서도 확인)
@@ -681,5 +690,22 @@ struct ChannelBadge: View {
             .frame(width: size, height: size)
             .background(channel.color, in: RoundedRectangle(cornerRadius: size * 0.28))
             .help(channel.title)
+    }
+}
+
+/** 간단한 성능 기록 (~/.kakaocli/desk-perf.log). 고객 정보는 남기지 않는다 */
+enum DeskPerf {
+    static let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".kakaocli/desk-perf.log")
+    static func ms(since t: CFAbsoluteTime) -> Int { Int((CFAbsoluteTimeGetCurrent() - t) * 1000) }
+    static func log(_ line: String) {
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        guard let data = "\(stamp) \(line)\n".data(using: .utf8) else { return }
+        if let h = try? FileHandle(forWritingTo: url) {
+            h.seekToEndOfFile()
+            h.write(data)
+            try? h.close()
+        } else {
+            try? data.write(to: url)
+        }
     }
 }

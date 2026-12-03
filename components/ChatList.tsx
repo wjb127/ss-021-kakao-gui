@@ -27,6 +27,9 @@ interface Props {
 }
 
 // 카테고리 배지 스타일 — 10% 포인트 컬러 기반
+/** 방 목록을 한 번에 그리는 행 수 */
+const ROW_PAGE = 60;
+
 const CATEGORY_STYLES: Record<Category, string> = {
   bot:    "bg-[#6B7280] text-white",
   client: "bg-[#2959AA] text-white",
@@ -354,6 +357,24 @@ export function ChatList({
     );
   }, [chats, filter, query, channel]);
 
+  // 방이 1,200개 넘는 '전체'를 한 번에 다 그리면 누를 때마다 멈칫한다 → 앞에서부터 ROW_PAGE 개만 그리고 내리면 더 그린다
+  // 데이터는 이미 다 받아 둔 상태라 새로 불러오지 않는다. 탭·채널·검색이 바뀌면 다시 첫 묶음부터
+  const listKey = `${filter}|${channel}|${query}`;
+  const [rowLimit, setRowLimit] = useState<{ key: string; n: number }>({ key: listKey, n: ROW_PAGE });
+  const selectedIndex = selectedChatId ? filtered.findIndex((c) => c.id === selectedChatId) : -1;
+  const limit = Math.max(rowLimit.key === listKey ? rowLimit.n : ROW_PAGE, selectedIndex + 1);
+  const shown = filtered.length > limit ? filtered.slice(0, limit) : filtered;
+  const moreRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = moreRef.current;
+    if (!el) return;
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) setRowLimit({ key: listKey, n: limit + ROW_PAGE });
+    }, { rootMargin: "600px 0px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [listKey, limit, shown.length]);
+
   // ── 접힌 상태 ──────────────────────────────────────────
   if (collapsed) {
     return (
@@ -369,7 +390,7 @@ export function ChatList({
           </svg>
         </button>
         <div className="flex-1 overflow-y-auto w-full">
-          {filtered.map((c) => {
+          {shown.map((c) => {
             const isSelected = selectedChatId === c.id;
             const isManual = c.id.startsWith("manual_");
             const cls = isManual
@@ -395,6 +416,7 @@ export function ChatList({
               </button>
             );
           })}
+          {shown.length < filtered.length && <div ref={moreRef} className="h-8" aria-hidden="true" />}
         </div>
       </div>
     );
@@ -574,7 +596,7 @@ export function ChatList({
             채팅이 없습니다
           </div>
         ) : (
-          filtered.map((c) => (
+          shown.map((c) => (
             <ChatRow
               key={c.id}
               chat={c}
@@ -585,6 +607,7 @@ export function ChatList({
             />
           ))
         )}
+        {shown.length < filtered.length && <div ref={moreRef} className="h-8" aria-hidden="true" />}
       </div>
     </div>
   );
