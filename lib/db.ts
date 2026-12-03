@@ -246,6 +246,28 @@ export function getDb(): Database.Database {
   )`);
   _db.exec("CREATE INDEX IF NOT EXISTS idx_mail_meta_chat ON mail_meta(chat_id)");
 
+  // 고객 메시지 자동 처리: 고객 방에 새 메시지가 오면 5분 모은 뒤 프로젝트 Claude 세션에 넘긴다.
+  // 대기 중인 방 1줄. 처리(성공·포기)하면 지운다. 메시지 내용은 저장하지 않는다
+  _db.exec(`CREATE TABLE IF NOT EXISTS auto_dispatch (
+    chat_id TEXT PRIMARY KEY,
+    room_name TEXT NOT NULL DEFAULT '',
+    first_seen_at TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    spawned_at TEXT,
+    mode TEXT NOT NULL DEFAULT 'st',
+    updated_at TEXT NOT NULL
+  )`);
+  // 처리 기록 (내용 없이 결과만)
+  _db.exec(`CREATE TABLE IF NOT EXISTS auto_dispatch_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id TEXT NOT NULL,
+    room_name TEXT NOT NULL DEFAULT '',
+    outcome TEXT NOT NULL,
+    project_path TEXT,
+    detail TEXT,
+    at TEXT NOT NULL
+  )`);
+
   // 문자 방 읽은 시각. 표를 처음 만들 때 이미 있던 문자 방은 지금까지 읽은 것으로 둔다
   // (첫 가져오기 30일치가 전부 안 읽음으로 뜨지 않게). 그 뒤 새로 생긴 방은 행이 없어 전부 안 읽음이다
   if (

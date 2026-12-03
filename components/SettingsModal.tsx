@@ -21,6 +21,8 @@ interface ServerSettings {
   claude_skip_permissions: string;
   send_enabled: string;
   poll_interval_sec: string;
+  auto_dispatch_enabled?: string;
+  auto_deploy_enabled?: string;
 }
 
 export function SettingsModal({
@@ -330,6 +332,20 @@ export function SettingsModal({
                 on={settings?.send_enabled === "1"}
                 onChange={(v) => patch({ send_enabled: v ? "1" : "0" })}
               />
+              <ToggleRow
+                label="고객 메시지 자동 처리"
+                hint="고객 방에 카톡·문자·메일이 오면 5분 모은 뒤, 연결된 프로젝트 Claude 세션에 /st (세션 없으면 새로 띄워 /km)"
+                on={settings?.auto_dispatch_enabled === "1"}
+                onChange={(v) => patch({ auto_dispatch_enabled: v ? "1" : "0" })}
+              />
+              {settings?.auto_dispatch_enabled === "1" && (
+                <ToggleRow
+                  label="자동 처리 때 배포까지 (자동배포)"
+                  hint="끄면 빌드까지만 하고 배포는 세션에서 내가 승인. 켜면 배포까지 끝내고 응대문구만 남긴다"
+                  on={settings?.auto_deploy_enabled === "1"}
+                  onChange={(v) => patch({ auto_deploy_enabled: v ? "1" : "0" })}
+                />
+              )}
               {settings?.send_enabled === "1" && (
                 <div className="text-[10px] text-orange-700 bg-orange-50 border border-orange-200 rounded p-2 mt-1 leading-tight">
                   활성화됨. AppleScript가 클립보드 paste + Enter. 잘못 발송되면 되돌릴 수 없음.

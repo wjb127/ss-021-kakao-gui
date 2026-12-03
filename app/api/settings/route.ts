@@ -22,6 +22,10 @@ const KEYS = [
   "extract_daily_max",
   // 외부 알림(크몽·숨고·미분류 카톡) 텔레그램 전송. 기본 꺼짐 — 레이더 병행 기간 중복 알림 방지
   "external_notify_enabled",
+  // 고객 메시지 자동 처리(5분 모아 프로젝트 Claude 세션에 /st·/km). 기본 꺼짐
+  "auto_dispatch_enabled",
+  // 자동 처리 때 배포까지 할지. 꺼져 있으면 빌드까지만 하고 배포는 세션에서 승인
+  "auto_deploy_enabled",
 ] as const;
 
 async function handleGET(_req: NextRequest, user: TeamUser) {

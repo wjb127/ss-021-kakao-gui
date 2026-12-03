@@ -29,6 +29,10 @@ struct DeskSettings: View {
             VStack(alignment: .leading, spacing: 10) {
                 Toggle("답변 전송 허용 (카카오톡·메일)", isOn: toggle("send_enabled"))
                 Toggle("백그라운드 워커 활성화", isOn: toggle("worker_enabled"))
+                // 고객 방 새 메시지를 5분 모아 프로젝트 Claude 세션에 /st (세션 없으면 새로 띄워 /km)
+                Toggle("고객 메시지 자동 처리", isOn: toggle("auto_dispatch_enabled"))
+                Toggle("자동 처리 때 배포까지 (끄면 배포는 내가 승인)", isOn: toggle("auto_deploy_enabled"))
+                    .disabled(values["auto_dispatch_enabled"] != "1")
                 HStack {
                     Text("확인 주기(초)")
                         .font(.system(size: 12))
@@ -143,7 +147,7 @@ struct DeskSettings: View {
         .task {
             do {
                 let settings = try JSONDecoder().decode([String: String].self, from: await inbox.request("/api/settings"))
-                let allowed = ["send_enabled", "worker_enabled", "poll_interval_sec", "telegram_enabled", "telegram_bot_token", "telegram_chat_id", "app_url", "external_notify_enabled"]
+                let allowed = ["send_enabled", "worker_enabled", "poll_interval_sec", "telegram_enabled", "telegram_bot_token", "telegram_chat_id", "app_url", "external_notify_enabled", "auto_dispatch_enabled", "auto_deploy_enabled"]
                 values = settings.filter { allowed.contains($0.key) }
                 ready = true
             } catch {

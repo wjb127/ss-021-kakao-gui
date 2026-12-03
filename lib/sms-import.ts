@@ -17,6 +17,7 @@ import {
   upsertSmsChat,
 } from "./store";
 import { sendPush } from "./telegram";
+import { noteClientIncoming } from "./auto-dispatch";
 import type { Message } from "./types";
 
 const CURSOR_KEY = "sms_import_cursor";
@@ -275,6 +276,7 @@ async function importSmsText(
       (m) => now.getTime() - Date.parse(m.timestamp) <= maxAgeMs,
     );
     if (fresh.length === 0) continue;
+    noteClientIncoming(chatId, room.name || "");
     const last = fresh[fresh.length - 1];
     const sent = await sendPush({
       title: `문자 · ${room.name || "(알 수 없음)"}`,

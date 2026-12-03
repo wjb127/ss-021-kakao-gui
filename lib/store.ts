@@ -1431,3 +1431,70 @@ export function countOpenExternalThreads(): ExternalChannelCounts {
     .all() as Array<{ channel: string; n: number }>;
   return toChannelCounts(rows);
 }
+
+// ─── auto_dispatch (고객 메시지 자동 처리 대기열) ────────────────────────────
+
+export interface AutoDispatchRow {
+  chat_id: string;
+  room_name: string;
+  first_seen_at: string;
+  attempts: number;
+  spawned_at: string | null;
+  mode: string;
+  updated_at: string;
+}
+
+/** 대기열에 없을 때만 넣는다 (이미 기다리는 중이면 5분 창을 늘리지 않는다) */
+export function enqueueAutoDispatch(chatId: string, roomName: string, now: Date): boolean {
+  const iso = now.toISOString();
+  const r = getDb()
+    .prepare(
+      `INSERT INTO auto_dispatch (chat_id, room_name, first_seen_at, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(chat_id) DO NOTHING`,
+    )
+    .run(chatId, roomName, iso, iso);
+  return r.changes > 0;
+}
+
+export function listAutoDispatch(): AutoDispatchRow[] {
+  return getDb().prepare("SELECT * FROM auto_dispatch ORDER BY first_seen_at ASC").all() as AutoDispatchRow[];
+}
+
+export function updateAutoDispatch(
+  chatId: string,
+  patch: { attempts?: number; spawned_at?: string | null; mode?: string },
+): void {
+  const row = getDb().prepare("SELECT * FROM auto_dispatch WHERE chat_id = ?").get(chatId) as AutoDispatchRow | undefined;
+  if (!row) return;
+  getDb()
+    .prepare("UPDATE auto_dispatch SET attempts = ?, spawned_at = ?, mode = ?, updated_at = ? WHERE chat_id = ?")
+    .run(
+      patch.attempts ?? row.attempts,
+      patch.spawned_at === undefined ? row.spawned_at : patch.spawned_at,
+      patch.mode ?? row.mode,
+      new Date().toISOString(),
+      chatId,
+    );
+}
+
+export function finishAutoDispatch(
+  chatId: string,
+  roomName: string,
+  outcome: string,
+  projectPath: string | null,
+  detail: string,
+): void {
+  const db = getDb();
+  db.prepare("DELETE FROM auto_dispatch WHERE chat_id = ?").run(chatId);
+  db.prepare(
+    "INSERT INTO auto_dispatch_log (chat_id, room_name, outcome, project_path, detail, at) VALUES (?, ?, ?, ?, ?, ?)",
+  ).run(chatId, roomName, outcome, projectPath, detail, new Date().toISOString());
+}
+
+export function recentAutoDispatchLog(limit = 30): {
+  chat_id: string; room_name: string; outcome: string; project_path: string | null; detail: string | null; at: string;
+}[] {
+  return getDb()
+    .prepare("SELECT chat_id, room_name, outcome, project_path, detail, at FROM auto_dispatch_log ORDER BY id DESC LIMIT ?")
+    .all(limit) as never;
+}

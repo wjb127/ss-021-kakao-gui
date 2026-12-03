@@ -25,6 +25,7 @@ import {
   type MailMeta,
 } from "./store";
 import { sendPush } from "./telegram";
+import { noteClientIncoming } from "./auto-dispatch";
 import type { Message } from "./types";
 
 export const MAIL_CHAT_PREFIX = "manual_mail_";
@@ -483,6 +484,7 @@ export async function importMail(
           (m) => now.getTime() - Date.parse(m.timestamp) <= NOTIFY_MAX_AGE_MS,
         );
         if (fresh.length === 0) continue;
+        noteClientIncoming(chatId, room.name);
         const last = fresh[fresh.length - 1];
         const subject = last.text.split("\n")[0];
         const sent = await sendPush({

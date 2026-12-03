@@ -15,6 +15,7 @@ import { extractRequestsForChat, isExtractEnabled } from "./request-extractor";
 import { importExternalEvents } from "./external-import";
 import { importSmsMessages } from "./sms-import";
 import { importMail } from "./mail-import";
+import { noteClientIncoming, processAutoDispatch } from "./auto-dispatch";
 
 const DEFAULT_POLL_SEC = 30;
 const MIN_POLL_SEC = 30;
@@ -114,6 +115,13 @@ async function tick(state: { running: boolean }): Promise<void> {
       })
       .catch((e) => console.error("[worker] 메일 가져오기 에러:", e instanceof Error ? e.message : e));
 
+    // 고객 메시지 자동 처리: 5분 모은 대기열을 프로젝트 Claude 세션으로 넘긴다 (auto_dispatch_enabled 일 때만)
+    try {
+      await processAutoDispatch(new Date());
+    } catch (e) {
+      console.error("[worker] 자동 처리 에러:", e instanceof Error ? e.message : e);
+    }
+
     const enabled = getSetting("worker_enabled");
     if (enabled !== "1") return; // 워커 OFF
 
@@ -180,6 +188,7 @@ async function tick(state: { running: boolean }): Promise<void> {
       // 고객 카테고리만 푸시 (그 외는 baseline만 갱신, 알림 스킵)
       // 미분류 카톡방 알림은 수집기 경로(external-import)가 맡는다 — 카톡 알림이 꺼진(무음) 방은 오지 않는다
       if (category !== "client") continue;
+      noteClientIncoming(chat.id, chat.display_name || "");
 
       // 푸시: 마지막 메시지 1개만 (대량 알림 방지)
       const last = newOnes[newOnes.length - 1];
