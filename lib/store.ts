@@ -151,6 +151,20 @@ export function deleteManualChat(id: string): void {
   db.prepare("DELETE FROM messages WHERE chat_id = ?").run(id);
 }
 
+/**
+ * 문자 대화방(manual_sms_*)을 만들거나 갱신한다.
+ * 이름은 연락처 이름(없으면 번호)으로 맞추고, 마지막 메시지 시각은 더 최근일 때만 올린다
+ */
+export function upsertSmsChat(id: string, displayName: string, lastMessageAt: string): void {
+  const db = getDb();
+  db.prepare(
+    `INSERT INTO manual_chats (id, display_name, created_at, last_message_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       display_name = CASE WHEN excluded.display_name <> '' THEN excluded.display_name ELSE manual_chats.display_name END,
+       last_message_at = MAX(manual_chats.last_message_at, excluded.last_message_at)`,
+  ).run(id, displayName, new Date().toISOString(), lastMessageAt);
+}
+
 export function updateManualChatLastMessage(id: string, timestamp: string): void {
   const db = getDb();
   db.prepare("UPDATE manual_chats SET last_message_at = ? WHERE id = ?").run(timestamp, id);

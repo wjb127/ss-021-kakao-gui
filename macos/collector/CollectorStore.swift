@@ -50,6 +50,22 @@ final class CollectorStore {
             );
             CREATE INDEX IF NOT EXISTS idx_events_collected ON events(collected_at);
             CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            -- 문자(SMS·RCS). id = 인박스 가져오기 커서, guid 로 중복 방지. at 은 유닉스 초
+            CREATE TABLE IF NOT EXISTS sms_messages (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              guid TEXT NOT NULL UNIQUE,
+              row_id INTEGER NOT NULL,
+              service TEXT NOT NULL,
+              chat_key TEXT NOT NULL,
+              handle TEXT NOT NULL,
+              name TEXT NOT NULL,
+              text TEXT NOT NULL,
+              is_from_me INTEGER NOT NULL,
+              has_attachment INTEGER NOT NULL,
+              at REAL NOT NULL,
+              collected_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_sms_collected ON sms_messages(collected_at);
             """
         )
     }
@@ -82,8 +98,36 @@ final class CollectorStore {
         }
     }
 
+    /// 문자 저장과 커서(sms_last_rowid) 이동을 한 트랜잭션으로 한다. 같은 guid 는 다시 넣지 않는다
+    func saveSms(_ records: [SmsRecord], names: [String: String], cursor: Int64, now: Double) throws {
+        try db.transaction {
+            for record in records {
+                let number = ContactBook.normalize(record.handle.isEmpty ? record.chatKey : record.handle)
+                let name = names[number] ?? ""
+                try db.run(
+                    """
+                    INSERT OR IGNORE INTO sms_messages(guid, row_id, service, chat_key, handle, name, text, is_from_me, has_attachment, at, collected_at)
+                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [record.guid, record.rowId, record.service, record.chatKey, record.handle, name, record.text,
+                     record.isFromMe ? 1 : 0, record.hasAttachment ? 1 : 0, record.at, now]
+                )
+            }
+            try db.run(
+                "INSERT INTO meta(key, value) VALUES('sms_last_rowid', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [String(cursor)]
+            )
+        }
+    }
+
     func prune(now: Double) {
         _ = try? db.run("DELETE FROM events WHERE collected_at < ?", [now - Self.retentionDays * 86_400])
+        // 문자는 인박스가 30초 안에 가져가 kakao-gui.db 에 남긴다. 수집기 쪽 사본은 오래 두지 않는다
+        _ = try? db.run("DELETE FROM sms_messages WHERE collected_at < ?", [now - Self.retentionDays * 86_400])
+    }
+
+    func smsCount() -> Int64 {
+        ((try? db.rows("SELECT COUNT(*) AS n FROM sms_messages"))?.first?["n"] as? Int64) ?? 0
     }
 
     func eventCount() -> Int64 {

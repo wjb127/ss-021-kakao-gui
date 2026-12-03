@@ -76,6 +76,14 @@ print_status() {
     echo "source_error: $err"
     echo "→ 맥에서 할 일: 시스템 설정 > 개인정보 보호 및 보안 > 전체 디스크 접근 권한 > $TARGET 추가"
   fi
+  err="$(meta_value sms_error)"
+  if [[ -z "$err" ]]; then
+    echo "sms_error: (없음)"
+  else
+    echo "sms_error: $err"
+    echo "→ 문자 수집도 같은 전체 디스크 접근 권한이 필요해 (~/Library/Messages/chat.db)"
+  fi
+  echo "sms_last_rowid: $(meta_value sms_last_rowid)"
   echo "last_rec_id: $(meta_value last_rec_id)"
   echo "version: $(meta_value version)"
   return $ok

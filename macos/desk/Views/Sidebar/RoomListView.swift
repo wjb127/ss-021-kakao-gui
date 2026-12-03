@@ -114,10 +114,12 @@ struct RoomListView: View {
         .background(CraftTheme.sidebarBg)
     }
 
-    // 대화방 아이콘: 1:1은 사람, 단톡은 여러 사람, 수동 대화는 말풍선. 색은 진행 단계 색
+    // 대화방 아이콘: 1:1은 사람, 단톡은 여러 사람, 문자(SMS)는 문자, 수동 대화는 말풍선. 색은 진행 단계 색
     private func roomAvatar(_ room: Room) -> some View {
         let color = room.stageEnum.accentColor
-        let symbol: String = room.id.hasPrefix("manual_")
+        let symbol: String = room.id.hasPrefix("manual_sms_")
+            ? "message.fill"
+            : room.id.hasPrefix("manual_")
             ? "bubble.left.fill"
             : (room.member_count > 2 ? "person.2.fill" : "person.fill")
         return Image(systemName: symbol)
