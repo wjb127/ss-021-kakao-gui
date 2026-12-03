@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 enum RoomCategoryFilter: String, CaseIterable {
     case all = "전체"
@@ -33,7 +34,17 @@ struct RoomListView: View {
         }
     }
 
-    private var filteredRooms: [Room] {
+    // 거른 방 목록은 저장해 두고 조건(탭·채널·검색·단계·안 읽음·방 목록)이 바뀔 때만 다시 계산한다.
+    // body 에서 매번 거르고 정렬하지 않는다 (WWDC23 Demystify SwiftUI performance: 필터는 모델 단계에서 캐시)
+    @State private var cachedRooms: [Room] = []
+
+    private var filteredRooms: [Room] { cachedRooms }
+
+    private func refreshRooms() {
+        cachedRooms = computeFilteredRooms()
+    }
+
+    private func computeFilteredRooms() -> [Room] {
         return inbox.rooms.filter { room in
             if catFilter == .client && room.category != "client" { return false }
             if catFilter == .casual && room.category != "casual" { return false }
@@ -59,8 +70,43 @@ struct RoomListView: View {
             }
         }
         // 외부 필터 여부는 접힘과 무관하게 늘 붙어 있는 이 자리에서 InboxStore 에 알린다
-        .onAppear { inbox.setExternalFilter(channelFilter == .external) }
-        .onChange(of: channelFilter) { filter in inbox.setExternalFilter(filter == .external) }
+        .onAppear {
+            DeskPerf.startHangWatch()
+            inbox.setExternalFilter(channelFilter == .external)
+            refreshRooms()
+        }
+        .onChange(of: channelFilter) { filter in
+            refreshRooms()
+            inbox.setExternalFilter(filter == .external)
+        }
+        .onChange(of: catFilter) { _ in refreshRooms() }
+        // 성능 측정 모드 (--perf-bench 로 실행했을 때만): 방 목록이 다 오면 전체↔고객을 번갈아 바꾸며 멈춤을 기록
+        .task {
+            guard ProcessInfo.processInfo.arguments.contains("--perf-bench") else { return }
+            while inbox.rooms.count < 500 { try? await Task.sleep(nanoseconds: 500_000_000) }
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            // 다른 데스크톱에 있으면 화면을 안 그려 측정이 안 되므로 지금 데스크톱으로 끌어온다
+            if let window = NSApp.windows.first(where: { $0.isVisible || $0.canBecomeMain }) {
+                window.collectionBehavior.insert(.moveToActiveSpace)
+                NSApp.activate(ignoringOtherApps: true)
+                window.orderFrontRegardless()
+            }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            DeskPerf.log("측정 시작 (방 \(inbox.rooms.count)개, 창 보임 \(NSApp.windows.contains { $0.isOnActiveSpace && $0.isVisible }))")
+            for _ in 0..<4 {
+                DeskPerf.log("측정 탭 → 전체")
+                catFilter = .all
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                DeskPerf.log("측정 탭 → 고객")
+                catFilter = .client
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+            DeskPerf.log("측정 끝")
+        }
+        .onChange(of: query) { _ in refreshRooms() }
+        .onChange(of: unreadOnly) { _ in refreshRooms() }
+        .onChange(of: stageFilter) { _ in refreshRooms() }
+        .onChange(of: inbox.rooms) { _ in refreshRooms() }
     }
 
     // 접힌 상태: 펼치기 버튼 + 단계 색 아이콘 목록
@@ -207,7 +253,6 @@ struct RoomListView: View {
     }
 
     private var expandedList: some View {
-        // 거르기·정렬은 한 번만 한다. 예전엔 행마다 filteredRooms 를 다시 계산해(마지막 행 확인) '전체'에서 렉이 걸렸다
         let rooms = filteredRooms
         let lastRoomId = rooms.last?.id
         return VStack(spacing: 0) {
@@ -323,15 +368,17 @@ struct RoomListView: View {
                             .foregroundColor(CraftTheme.textMuted)
                             .padding(.vertical, 32)
                     } else {
+                        // 방 하나 = 화면 조각 하나. 구분선을 ForEach 안에 if 로 따로 두면 원소당 뷰 개수가 1~2개로 바뀌어
+                        // LazyVStack 이 방 1,200여 개를 전부 만들어야 한다 (WWDC26 Dive into lazy stacks). 그래서 행 안쪽에 겹쳐 그린다
                         ForEach(rooms) { room in
                             roomRow(room)
-                            // 행 사이 얇은 구분선 (마지막 행 아래는 생략)
-                            if room.id != lastRoomId {
-                                Rectangle()
-                                    .fill(CraftTheme.border)
-                                    .frame(height: 1)
-                                    .padding(.horizontal, 9)
-                            }
+                                .padding(.bottom, 3)
+                                .overlay(alignment: .bottom) {
+                                    Rectangle()
+                                        .fill(room.id == lastRoomId ? Color.clear : CraftTheme.border)
+                                        .frame(height: 1)
+                                        .padding(.horizontal, 9)
+                                }
                         }
                     }
                 }
@@ -357,7 +404,7 @@ struct RoomListView: View {
             if filter != .external && (inbox.selectedExternal != nil || inbox.selected == nil) {
                 inbox.selectedExternal = nil
                 inbox.externalDetail = nil
-                if let first = filteredRooms.first { inbox.selectRoom(first.id) }
+                if let first = computeFilteredRooms().first { inbox.selectRoom(first.id) }
             }
         }
         .task(id: catFilter) {
@@ -697,6 +744,23 @@ struct ChannelBadge: View {
 enum DeskPerf {
     static let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".kakaocli/desk-perf.log")
     static func ms(since t: CFAbsoluteTime) -> Int { Int((CFAbsoluteTimeGetCurrent() - t) * 1000) }
+    private static var watching = false
+    /** 메인 스레드 멈춤 감시: 16ms 마다 메인에 신호를 보내 80ms 넘게 늦으면 기록한다 (사용자가 느끼는 렉 그대로) */
+    static func startHangWatch() {
+        guard !watching else { return }
+        watching = true
+        Thread.detachNewThread {
+            while true {
+                let sent = CFAbsoluteTimeGetCurrent()
+                let done = DispatchSemaphore(value: 0)
+                DispatchQueue.main.async { done.signal() }
+                done.wait()
+                let waited = Int((CFAbsoluteTimeGetCurrent() - sent) * 1000)
+                if waited >= 80 { log("메인 스레드 멈춤 \(waited)ms") }
+                Thread.sleep(forTimeInterval: 0.016)
+            }
+        }
+    }
     static func log(_ line: String) {
         let stamp = ISO8601DateFormatter().string(from: Date())
         guard let data = "\(stamp) \(line)\n".data(using: .utf8) else { return }
