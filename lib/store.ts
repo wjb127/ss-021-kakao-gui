@@ -239,6 +239,23 @@ export function getDbMessageIdsLike(pattern: string): string[] {
   return (getDb().prepare("SELECT id FROM messages WHERE id LIKE ?").all(pattern) as Array<{ id: string }>).map((r) => r.id);
 }
 
+/** 메일 방이 목록에 있는지 */
+export function mailRoomExists(chatId: string): boolean {
+  return !!getDb().prepare("SELECT 1 FROM manual_chats WHERE id = ?").get(chatId);
+}
+
+/** 앱에서 보낸 답장 임시 기록(mailsent_*)을 보낸편지함에서 가져온 것으로 바꾸기 전에 지운다 */
+export function replaceLocalSentByRfc(rfcMessageId: string): void {
+  const db = getDb();
+  const rows = db
+    .prepare("SELECT message_id FROM mail_meta WHERE rfc_message_id = ? AND message_id LIKE 'mailsent_%'")
+    .all(rfcMessageId) as Array<{ message_id: string }>;
+  for (const r of rows) {
+    db.prepare("DELETE FROM messages WHERE id = ?").run(r.message_id);
+    db.prepare("DELETE FROM mail_meta WHERE message_id = ?").run(r.message_id);
+  }
+}
+
 /** 이미 저장된 메시지 ID 들 */
 export function existingMessageIds(ids: string[]): Set<string> {
   if (ids.length === 0) return new Set();

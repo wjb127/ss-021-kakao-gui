@@ -2,7 +2,9 @@
 // - 받는 사람·보내는 계정·제목·스레드 헤더는 서버가 저장된 메일 정보(mail_meta)에서만 정한다. 화면이 보낸 주소는 쓰지 않는다
 // - 보내는 계정 = 그 메일을 받은 계정. 받는 사람 = Reply-To, 없으면 보낸 사람
 // ★ 본문·주소는 로그에 찍지 않는다
+import { randomUUID } from "node:crypto";
 import nodemailer, { type Transporter } from "nodemailer";
+import { ImapFlow } from "imapflow";
 import { readOpSecret } from "./op-secret";
 import { MAIL_ACCOUNTS, type MailAccount } from "./mail-import";
 import { getDb } from "./db";
@@ -16,6 +18,30 @@ import {
 import type { Message } from "./types";
 
 const transports = new Map<string, Promise<Transporter>>();
+/** 보내지 않고 원문만 만드는 용도 */
+const builder = nodemailer.createTransport({ streamTransport: true, buffer: true });
+
+/**
+ * 지메일은 SMTP 로 보내면 보낸편지함에 저장되지만 네이버는 안 된다 → IMAP 으로 직접 넣는다.
+ * 실패해도 발송은 이미 끝났으니 로그만 남긴다
+ */
+async function saveToSent(account: MailAccount, raw: Buffer): Promise<void> {
+  if (account.key === "gmail") return;
+  const [user, pass] = await Promise.all([
+    readOpSecret(`${account.opItem}/username`),
+    readOpSecret(`${account.opItem}/password`),
+  ]);
+  const client = new ImapFlow({ host: account.host, port: 993, secure: true, auth: { user, pass }, logger: false });
+  try {
+    await client.connect();
+    const sent = (await client.list()).find((b) => b.specialUse === "\\Sent");
+    if (sent) await client.append(sent.path, raw, ["\\Seen"]);
+  } catch (e) {
+    console.error(`[mail] ${account.label} 보낸편지함 저장 실패:`, e instanceof Error ? e.message.slice(0, 120) : "unknown");
+  } finally {
+    await client.logout().catch(() => undefined);
+  }
+}
 
 async function fromAddress(account: MailAccount): Promise<string> {
   const user = await readOpSecret(`${account.opItem}/username`);
@@ -151,16 +177,21 @@ export async function sendMailReply(opts: {
     .join(" ")
     .trim();
   const from = await fromAddress(account);
-  let info: { messageId?: string };
+  const messageId = `<${randomUUID()}@${from.split("@")[1] || account.domain}>`;
+  let raw: Buffer;
   try {
-    info = await transport.sendMail({
+    // 원문을 먼저 만들어 두고(같은 Message-ID) SMTP 로 보내고, 네이버는 보낸편지함에도 넣는다
+    const built = await builder.sendMail({
       from,
       to,
       subject,
+      messageId,
       text: `${opts.text}${quoteOriginal(meta)}`,
       ...(meta.rfc_message_id ? { inReplyTo: meta.rfc_message_id } : {}),
       ...(references ? { references } : {}),
     });
+    raw = built.message as Buffer;
+    await transport.sendMail({ envelope: { from, to: [to] }, raw });
   } catch (e) {
     const reason = e instanceof Error ? e.message.slice(0, 120) : "unknown";
     console.error(`[mail] ${account.label} 보내기 실패:`, reason);
@@ -170,6 +201,8 @@ export async function sendMailReply(opts: {
       status: 502,
     };
   }
+
+  await saveToSent(account, raw);
 
   const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
   const id = `mailsent_${account.key}_${Date.now()}`;
@@ -193,7 +226,7 @@ export async function sendMailReply(opts: {
       from_addr: from.toLowerCase(),
       from_name: "",
       reply_to: "",
-      rfc_message_id: info.messageId || "",
+      rfc_message_id: messageId,
       refs: references,
       html: null,
       html_truncated: 0,

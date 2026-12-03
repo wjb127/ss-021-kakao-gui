@@ -15,7 +15,9 @@ import {
   getDbMessageIdsLike,
   getSetting,
   markSmsRead,
+  mailRoomExists,
   markSmsReadUntil,
+  replaceLocalSentByRfc,
   setSetting,
   upsertMailMeta,
   upsertMessages,
@@ -36,6 +38,8 @@ const SOURCE_MAX_BYTES = 4_000_000;
 const HTML_MAX_CHARS = 800_000;
 /** 지메일만 한 번 더 넓게 채우는 기간 (첫 연결 3일치 밖의 지난 메일) */
 const GMAIL_BACKFILL_DAYS = 45;
+/** 보낸편지함 첫 연결 때 가져오는 기간 */
+const SENT_BACKFILL_DAYS = 45;
 const BODY_MAX_CHARS = 4000;
 const NOTIFY_MAX_AGE_MS = 15 * 60 * 1000;
 
@@ -114,6 +118,7 @@ type FetchedMail = {
   uid: number;
   envelope?: {
     from?: Array<{ address?: string; name?: string }>;
+    to?: Array<{ address?: string; name?: string }>;
     subject?: string;
     date?: Date | string;
   };
@@ -133,9 +138,12 @@ async function parseFetched(
   account: MailAccount,
   validity: string,
   now: Date,
+  sent = false,
 ): Promise<{ message: Message; meta: MailMeta } | null> {
   const from = msg.envelope?.from?.[0];
-  const address = (from?.address || "").trim();
+  // 보낸 메일은 받는 사람 방에 내 메일로 넣는다
+  const peer = sent ? msg.envelope?.to?.[0] : from;
+  const address = (peer?.address || "").trim();
   if (!address) return null;
   let body = "";
   let html: string | null = null;
@@ -178,16 +186,16 @@ async function parseFetched(
     : msg.envelope?.date
       ? new Date(msg.envelope.date)
       : now;
-  const id = `mail_${account.key}_${validity}_${msg.uid}`;
+  const id = sent ? `mail_${account.key}_sent_${validity}_${msg.uid}` : `mail_${account.key}_${validity}_${msg.uid}`;
   const chatId = mailChatId(address);
   return {
     message: {
       id,
       chat_id: chatId,
       text: body ? `[${subject}]\n\n${body}` : `[${subject}]`,
-      sender_id: address.toLowerCase(),
-      sender_name: from?.name || address,
-      is_from_me: false,
+      sender_id: sent ? (from?.address || "me").toLowerCase() : address.toLowerCase(),
+      sender_name: sent ? "나" : from?.name || address,
+      is_from_me: sent,
       timestamp: toIso(date),
       type: "text",
     },
@@ -196,8 +204,8 @@ async function parseFetched(
       chat_id: chatId,
       account: account.key,
       subject,
-      from_addr: address.toLowerCase(),
-      from_name: from?.name || "",
+      from_addr: (sent ? from?.address || "" : address).toLowerCase(),
+      from_name: sent ? "" : from?.name || "",
       reply_to: replyTo,
       rfc_message_id: rfcId,
       refs,
@@ -230,6 +238,7 @@ async function fetchParsed(
   account: MailAccount,
   validity: string,
   now: Date,
+  sent = false,
 ): Promise<{ items: Array<{ message: Message; meta: MailMeta }>; maxUid: number }> {
   const items: Array<{ message: Message; meta: MailMeta }> = [];
   let maxUid = 0;
@@ -240,7 +249,7 @@ async function fetchParsed(
     { uid: true },
   )) {
     maxUid = Math.max(maxUid, msg.uid);
-    const got = await parseFetched(msg as FetchedMail, account, validity, now);
+    const got = await parseFetched(msg as FetchedMail, account, validity, now, sent);
     if (got) items.push(got);
   }
   return { items, maxUid };
@@ -292,6 +301,60 @@ async function importAccount(
     await client.logout().catch(() => undefined);
   }
   return { messages, metas, firstRun };
+}
+
+/**
+ * 보낸편지함 → 받는 사람 메일 방에 내 메일로 (카톡처럼 시간순으로 이어진다)
+ * - 처음엔 최근 SENT_BACKFILL_DAYS 일치 전부, 그 뒤엔 커서(mail_cursor_<key>_sent) 다음 것만
+ * - 방이 아직 없으면 메시지만 저장해 두고 방은 만들지 않는다 (상대가 메일을 보내 방이 생기면 그때 함께 보인다)
+ * - 앱에서 보낸 답장(mailsent_*)과 Message-ID 가 같으면 그 임시 기록을 지우고 보낸편지함 것으로 바꾼다
+ */
+async function importSent(account: MailAccount, now: Date): Promise<number> {
+  const client = await openClient(account);
+  let added = 0;
+  try {
+    const sentBox = (await client.list()).find((b) => b.specialUse === "\\Sent");
+    if (!sentBox) return 0;
+    const lock = await client.getMailboxLock(sentBox.path, { readOnly: true });
+    try {
+      const mailbox = client.mailbox;
+      if (!mailbox) return 0;
+      const validity = String(mailbox.uidValidity);
+      const key = `mail_cursor_${account.key}_sent`;
+      const raw = getSetting(key);
+      const [cv, cu] = (raw || "").split(":");
+      const lastUid = raw && cv === validity ? parseInt(cu, 10) || 0 : 0;
+      const firstRun = !raw || cv !== validity;
+      const found =
+        (await client.search(
+          firstRun ? { since: new Date(now.getTime() - SENT_BACKFILL_DAYS * 86_400_000) } : { uid: `${lastUid + 1}:*` },
+          { uid: true },
+        )) || [];
+      const uids = found.filter((u) => u > lastUid).sort((a, b) => a - b);
+      let maxUid = lastUid;
+      for (let i = 0; i < uids.length; i += BATCH) {
+        const got = await fetchParsed(client, uids.slice(i, i + BATCH), account, validity, now, true);
+        maxUid = Math.max(maxUid, got.maxUid);
+        for (const it of got.items) {
+          if (it.meta.rfc_message_id) replaceLocalSentByRfc(it.meta.rfc_message_id);
+        }
+        upsertMessages(got.items.map((it) => it.message));
+        upsertMailMeta(got.items.map((it) => it.meta));
+        for (const it of got.items) {
+          if (mailRoomExists(it.message.chat_id)) upsertSmsChat(it.message.chat_id, "", it.message.timestamp);
+        }
+        added += got.items.length;
+        if (!firstRun) break;
+      }
+      if (firstRun && maxUid === 0) maxUid = Math.max(0, Number(mailbox.uidNext ?? 1) - 1);
+      setSetting(key, `${validity}:${maxUid}`);
+    } finally {
+      lock.release();
+    }
+  } finally {
+    await client.logout().catch(() => undefined);
+  }
+  return added;
 }
 
 /**
@@ -369,6 +432,8 @@ export async function importMail(
           console.log(`[mail] ${account.label} 지난 메일 채움 ${added}건`);
         }
         got = await importAccount(account, now);
+        const sentAdded = await importSent(account, now);
+        if (sentAdded > 0) console.log(`[mail] ${account.label} 보낸 메일 ${sentAdded}건`);
         if (getSetting(`mail_error_${account.key}`))
           setSetting(`mail_error_${account.key}`, "");
       } catch (e) {
