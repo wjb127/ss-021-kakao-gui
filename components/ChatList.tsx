@@ -316,9 +316,13 @@ export function ChatList({
   const queryInputRef = useRef<HTMLInputElement>(null);
   const composingRef = useRef(false);
 
+  // 문자 탭: 아이폰 문자 전달로 들어온 문자 방(manual_sms_*)만 분류와 무관하게 모아 본다
+  const [smsOnly, setSmsOnly] = useState(false);
+
   const filtered = useMemo(() => {
-    const byCategory =
-      filter === "all"
+    const byCategory = smsOnly
+      ? chats.filter((c) => String(c.id).startsWith("manual_sms_"))
+      : filter === "all"
         ? chats
         : chats.filter((c) => c.category === filter);
 
@@ -332,7 +336,7 @@ export function ChatList({
     return [...list].sort((a, b) =>
       (b.last_message_at ?? "").localeCompare(a.last_message_at ?? ""),
     );
-  }, [chats, filter, query]);
+  }, [chats, filter, query, smsOnly]);
 
   // ── 접힌 상태 ──────────────────────────────────────────
   if (collapsed) {
@@ -456,9 +460,12 @@ export function ChatList({
           {(["all", "client", "casual"] as const).map((f) => (
             <button
               key={f}
-              onClick={() => onFilterChange(f)}
+              onClick={() => {
+                setSmsOnly(false);
+                onFilterChange(f);
+              }}
               className={`flex-1 py-2 md:py-1 rounded transition-colors ${
-                filter === f
+                !smsOnly && filter === f
                   ? "bg-[#2959AA] text-white"
                   : "bg-[#E8E9EC] text-[#1A1F36] hover:bg-[#D6D8DF]"
               }`}
@@ -466,6 +473,16 @@ export function ChatList({
               {f === "all" ? "전체" : f === "client" ? "고객" : "잡담"}
             </button>
           ))}
+          <button
+            onClick={() => setSmsOnly(true)}
+            className={`flex-1 py-2 md:py-1 rounded transition-colors ${
+              smsOnly
+                ? "bg-[#2959AA] text-white"
+                : "bg-[#E8E9EC] text-[#1A1F36] hover:bg-[#D6D8DF]"
+            }`}
+          >
+            문자
+          </button>
         </div>
         {/* 이름 검색 */}
         <div className="relative mt-2">

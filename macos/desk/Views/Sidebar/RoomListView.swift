@@ -4,6 +4,7 @@ enum RoomCategoryFilter: String, CaseIterable {
     case all = "전체"
     case client = "고객"
     case casual = "잡담"
+    case sms = "문자"       // 아이폰 문자 전달로 들어온 문자 방(manual_sms_*). 분류와 무관하게 모아 본다
     case external = "외부"   // 크몽·숨고 알림 묶음 (관리자만. 필터 줄 자체가 관리자 전용)
 }
 
@@ -35,6 +36,7 @@ struct RoomListView: View {
         return inbox.rooms.filter { room in
             if catFilter == .client && room.category != "client" { return false }
             if catFilter == .casual && room.category != "casual" { return false }
+            if catFilter == .sms && !room.id.hasPrefix("manual_sms_") { return false }
             if !query.isEmpty && !room.safeName.localizedCaseInsensitiveContains(query) &&
                 !(room.last_message_preview ?? "").localizedCaseInsensitiveContains(query) {
                 return false
