@@ -14,6 +14,7 @@ import { sendPush } from "./telegram";
 import { extractRequestsForChat, isExtractEnabled } from "./request-extractor";
 import { importExternalEvents } from "./external-import";
 import { importSmsMessages } from "./sms-import";
+import { importMail } from "./mail-import";
 
 const DEFAULT_POLL_SEC = 30;
 const MIN_POLL_SEC = 30;
@@ -105,6 +106,13 @@ async function tick(state: { running: boolean }): Promise<void> {
     } catch (e) {
       console.error("[worker] 문자 가져오기 에러:", e);
     }
+
+    // 지메일·네이버 메일(IMAP) → 메일 대화방. 1분에 한 번만 서버를 연다. 기다리지 않는다
+    void importMail(new Date())
+      .then((r) => {
+        if (r.imported > 0 || r.pushed > 0) console.log(`[worker] 메일 가져옴 ${r.imported}건 (알림 ${r.pushed})`);
+      })
+      .catch((e) => console.error("[worker] 메일 가져오기 에러:", e instanceof Error ? e.message : e));
 
     const enabled = getSetting("worker_enabled");
     if (enabled !== "1") return; // 워커 OFF

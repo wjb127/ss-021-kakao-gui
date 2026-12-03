@@ -14,13 +14,14 @@ export const CHANNELS: Array<{
   { value: "kakao", title: "카카오톡", letter: "K", bg: "#F2C500", fg: "#3A2E00", connected: true },
   { value: "sms", title: "문자", letter: "S", bg: "#34A853", fg: "#FFFFFF", connected: true },
   { value: "telegram", title: "텔레그램", letter: "T", bg: "#2AA3E0", fg: "#FFFFFF", connected: false },
-  { value: "mail", title: "메일", letter: "@", bg: "#8A5CD6", fg: "#FFFFFF", connected: false },
+  { value: "mail", title: "메일", letter: "@", bg: "#8A5CD6", fg: "#FFFFFF", connected: true },
   { value: "external", title: "외부", letter: "外", bg: "#E0703A", fg: "#FFFFFF", connected: true },
 ];
 
 /** 방 ID → 채널. 문자 방 · 붙여넣은 크몽 수동 대화(외부) · 그 밖은 카카오톡 */
 export function channelOf(chatId: string): MessageChannel {
   if (chatId.startsWith("manual_sms_")) return "sms";
+  if (chatId.startsWith("manual_mail_")) return "mail";
   if (chatId.startsWith("manual_")) return "external";
   return "kakao";
 }

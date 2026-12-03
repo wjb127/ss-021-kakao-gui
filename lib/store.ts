@@ -175,7 +175,7 @@ export function getSmsUnreadCounts(): Map<string, number> {
     .prepare(
       `SELECT m.chat_id AS chat_id, COUNT(*) AS n FROM messages m
        LEFT JOIN sms_reads r ON r.chat_id = m.chat_id
-       WHERE m.chat_id LIKE 'manual_sms_%' AND m.is_from_me = 0
+       WHERE (m.chat_id LIKE 'manual_sms_%' OR m.chat_id LIKE 'manual_mail_%') AND m.is_from_me = 0
          AND (r.read_at IS NULL OR m.timestamp > r.read_at)
        GROUP BY m.chat_id`,
     )

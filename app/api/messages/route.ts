@@ -78,7 +78,7 @@ async function handleGET(req: NextRequest) {
   // manual chat은 kakaocli 호출 없이 캐시만 반환
   if (chatId.startsWith("manual_")) {
     // 문자 방의 최신 쪽을 열면 읽음 처리 (이전 대화 더 불러오기는 제외)
-    if (chatId.startsWith("manual_sms_") && !before) markSmsRead(chatId);
+    if ((chatId.startsWith("manual_sms_") || chatId.startsWith("manual_mail_")) && !before) markSmsRead(chatId);
     if (paginated) {
       return NextResponse.json(getCachedMessagePage(chatId, { before, limit }));
     }

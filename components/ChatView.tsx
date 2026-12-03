@@ -1487,9 +1487,16 @@ export function ChatView({
           문자 방은 읽기 전용 · 답장은 아이폰에서
         </div>
       )}
+      {/* 메일 방도 받기만 한다. 답장은 지메일·네이버 메일에서 */}
+      {!readOnly && chat?.id?.startsWith("manual_mail_") && (
+        <div className="flex items-center gap-2 border-t border-[#D6D8DF] bg-white px-4 py-3 text-xs text-slate-500 shrink-0">
+          <ChannelBadge channel="mail" size={16} />
+          메일 방은 읽기 전용 · 답장은 지메일·네이버 메일에서
+        </div>
+      )}
       {/* 임의 생성 채팅(manual_*) 전용 하단 입력창 — Claude로 파싱하여 메시지로 변환 */}
       {/* 문자(manual_sms_*) 방은 수집기가 채우므로 크몽 붙여넣기 입력창을 띄우지 않는다 */}
-      {!readOnly && isManual && !chat?.id?.startsWith("manual_sms_") && (
+      {!readOnly && isManual && !chat?.id?.startsWith("manual_sms_") && !chat?.id?.startsWith("manual_mail_") && (
         <div className="border-t border-[#D6D8DF] bg-white px-3 py-2 shrink-0">
           {manualError && (
             <div className="mb-1 text-[10px] text-red-500">{manualError}</div>
