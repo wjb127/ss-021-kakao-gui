@@ -44,6 +44,8 @@ struct RoomListView: View {
             if let stageFilter, room.stageEnum != stageFilter { return false }
             return true
         }
+        // 서버는 카톡 방 뒤에 문자·수동 방을 붙여 보낸다 → 웹 목록처럼 최근 메시지 순으로 섞어 정렬
+        .sorted { ($0.last_message_at ?? "") > ($1.last_message_at ?? "") }
     }
 
     var body: some View {
