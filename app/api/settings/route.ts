@@ -24,10 +24,6 @@ const KEYS = [
   "external_notify_enabled",
   // 고객 메시지 자동 처리(5분 모아 프로젝트 Claude 세션에 /st·/km). 기본 꺼짐
   "auto_dispatch_enabled",
-  // 자동 처리 때 배포까지 할지. 꺼져 있으면 빌드까지만 하고 배포는 세션에서 승인
-  "auto_deploy_enabled",
-  // 자동 처리를 허용한 방 ID (쉼표 구분). 이 방들만 자동 처리한다
-  "auto_dispatch_chats",
 ] as const;
 
 async function handleGET(_req: NextRequest, user: TeamUser) {

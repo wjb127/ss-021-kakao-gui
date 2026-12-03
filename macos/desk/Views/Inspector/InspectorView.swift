@@ -46,6 +46,10 @@ struct InspectorView: View {
 
             ScrollView {
                 VStack(spacing: 12) {
+                    // 고객 방만: 자동 처리 / 자동배포 토글
+                    if room.category == "client" {
+                        AutoDispatchCard(inbox: inbox, room: room)
+                    }
                     checklistCard
                     memoCard
                 }

@@ -20,6 +20,7 @@ import {
   getProjectPaths,
   getSetting,
   listAutoDispatch,
+  setSetting,
   updateAutoDispatch,
   type AutoDispatchRow,
 } from "./store";
@@ -46,14 +47,31 @@ export function isAutoDispatchOn(): boolean {
   return getSetting("auto_dispatch_enabled") === "1";
 }
 
-/** 자동 처리를 허용한 방 (설정 auto_dispatch_chats, 쉼표로 구분). 비어 있으면 어떤 방도 처리하지 않는다 */
-export function autoDispatchChats(): Set<string> {
+function idSet(key: string): Set<string> {
   return new Set(
-    (getSetting("auto_dispatch_chats") || "")
+    (getSetting(key) || "")
       .split(",")
-      .map((s) => s.trim())
+      .map((x) => x.trim())
       .filter(Boolean),
   );
+}
+
+/** 자동 처리를 허용한 방 (설정 auto_dispatch_chats). 비어 있으면 어떤 방도 처리하지 않는다 */
+export function autoDispatchChats(): Set<string> {
+  return idSet("auto_dispatch_chats");
+}
+
+/** 자동 처리 때 배포까지 하는 방 (설정 auto_deploy_chats). 없는 방은 빌드까지만 하고 배포는 승인 대기 */
+export function autoDeployChats(): Set<string> {
+  return idSet("auto_deploy_chats");
+}
+
+/** 오른쪽 패널 토글: 방 ID 를 목록에 넣거나 뺀다 */
+export function setRoomAutoFlag(key: "auto_dispatch_chats" | "auto_deploy_chats", chatId: string, on: boolean): void {
+  const ids = idSet(key);
+  if (on) ids.add(chatId);
+  else ids.delete(chatId);
+  setSetting(key, [...ids].join(","));
 }
 
 function channelLabel(chatId: string): string {
@@ -363,7 +381,7 @@ async function handleRow(row: AutoDispatchRow, now: Date): Promise<void> {
     return;
   }
 
-  const autoDeploy = getSetting("auto_deploy_enabled") === "1";
+  const autoDeploy = autoDeployChats().has(row.chat_id);
   const sessions = findSessions(paths);
   const idle = sessions.find((s) => s.status === "idle");
   if (idle) {
