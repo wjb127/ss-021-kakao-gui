@@ -264,6 +264,9 @@ struct RoomListView: View {
                             Button {
                                 filterTapAt = CFAbsoluteTimeGetCurrent()
                                 DeskPerf.log("탭 누름 \(tab.rawValue) (방 \(inbox.rooms.count)개)")
+                                // '전체'는 카카오톡 방부터 보여 준다 (모든 채널을 한 번에 그리지 않게).
+                                // 문자·메일 등은 채널 메뉴에서 직접 바꿀 때만. 이미 고른 채널이 있으면 그대로 둔다
+                                if tab == .all && channelFilter == .all { channelFilter = .kakao }
                                 catFilter = tab
                             } label: {
                                 Text(tab.rawValue)

@@ -530,7 +530,20 @@ enum DateParsing {
         return f
     }()
 
+    // 같은 시각 문자열을 화면을 그릴 때마다 다시 풀지 않게 결과를 기억한다
+    // (방 1,200여 개 행 × 15초마다 갱신에서 ISO 풀기가 멈춤의 큰 몫이었다). 여러 스레드에서 불리므로 잠금
+    private static let parseLock = NSLock()
+    private static var parsed: [String: Date] = [:]
+
     static func parseISO(_ value: String) -> Date? {
-        isoFractional.date(from: value) ?? isoPlain.date(from: value)
+        parseLock.lock()
+        if let hit = parsed[value] { parseLock.unlock(); return hit }
+        parseLock.unlock()
+        guard let date = isoFractional.date(from: value) ?? isoPlain.date(from: value) else { return nil }
+        parseLock.lock()
+        if parsed.count > 50_000 { parsed.removeAll(keepingCapacity: true) }
+        parsed[value] = date
+        parseLock.unlock()
+        return date
     }
 }
