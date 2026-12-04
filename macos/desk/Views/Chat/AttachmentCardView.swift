@@ -34,7 +34,12 @@ final class QuickLookPreviewCoordinator: NSObject, @preconcurrency QLPreviewPane
 // 사진은 썸네일 이미지로, 파일은 직접 그린 카드 이미지로 넣는다.
 
 enum MediaRenderer {
-    private static let cache = NSCache<NSString, NSImage>()
+    /// 사진 캐시. NSCache 는 메모리가 빠듯하면 시스템이 마음대로 비워서
+    /// '그림 → 비워짐 → 다시 읽기 → 화면 다시 짜기' 가 끝없이 돌며 사진이 깜빡였다.
+    /// 그래서 정해진 개수만 들고 가장 오래 안 쓴 것부터 빼는 캐시를 쓴다
+    @MainActor private static var lru = ImageLRU(limit: 240)
+    /// 한 번이라도 그려서 알림을 보낸 사진. 다시 읽을 때는 화면 다시 짜기 알림을 보내지 않는다 (반복 차단)
+    @MainActor private static var notified: Set<String> = []
     static let maxPhotoSide: CGFloat = 240
 
     /// 다운로드된 첨부 파일 목록 (여러 장 사진은 폴더)
@@ -56,16 +61,19 @@ enum MediaRenderer {
             return card(for: entry, downloaded: false, loading: false)
         }
         let key = "\(entry.id)|\(path)" as NSString
-        if let hit = cache.object(forKey: key) { return hit }
+        if let hit = lru.get(key as String) { return hit }
         if !loading.contains(key as String) {
             loading.insert(key as String)
             let box = EntryBox(entry)
             Task.detached(priority: .userInitiated) {
                 let rendered = render(box.entry)
                 await MainActor.run {
-                    cache.setObject(rendered.image, forKey: key)
+                    lru.set(key as String, rendered.image)
                     loading.remove(key as String)
-                    NotificationCenter.default.post(name: renderedNotification, object: nil)
+                    // 처음 그린 사진만 화면을 다시 짠다. 캐시에서 밀려 다시 읽은 경우엔 다음 갱신 때 반영
+                    if notified.insert(key as String).inserted {
+                        NotificationCenter.default.post(name: renderedNotification, object: nil)
+                    }
                 }
             }
         }
@@ -345,5 +353,33 @@ enum MediaActions {
             guard let p = sender.representedObject as? MenuPayload else { return }
             MediaActions.perform(p.kind, inbox: p.inbox, room: p.room, entry: p.entry)
         }
+    }
+}
+
+/// 개수 제한 캐시 (가장 오래 안 쓴 것부터 뺀다). 메인 스레드에서만 쓴다
+struct ImageLRU {
+    let limit: Int
+    private var items: [String: NSImage] = [:]
+    private var order: [String] = []
+
+    init(limit: Int) { self.limit = limit }
+
+    mutating func get(_ key: String) -> NSImage? {
+        guard let hit = items[key] else { return nil }
+        touch(key)
+        return hit
+    }
+
+    mutating func set(_ key: String, _ image: NSImage) {
+        items[key] = image
+        touch(key)
+        while order.count > limit {
+            items.removeValue(forKey: order.removeFirst())
+        }
+    }
+
+    private mutating func touch(_ key: String) {
+        if let i = order.firstIndex(of: key) { order.remove(at: i) }
+        order.append(key)
     }
 }
