@@ -24,7 +24,7 @@ struct AutoDispatchCard: View {
 
             toggleRow(
                 title: "자동 처리",
-                hint: "새 메시지를 5분 모아 프로젝트 세션에 /st (없으면 새 세션 /km)",
+                hint: "새 메시지를 2분 모아 프로젝트 세션에 /st (없으면 새 세션 /km)",
                 isOn: state?.enabled ?? false,
                 disabled: !inbox.admin || busy || state == nil || (noProject && state?.enabled != true)
             ) { value in Task { await update(["enabled": value]) } }

@@ -70,7 +70,7 @@ export function AutoDispatchToggles({ chatId, readOnly }: { chatId: string; read
       <div className="flex items-center gap-2">
         <div className="flex-1 min-w-0">
           <div className="text-[11px] font-semibold text-[#1A1F36]">자동 처리</div>
-          <div className="text-[10px] text-[#9CA3AF] leading-tight">새 메시지를 5분 모아 프로젝트 세션에 /st (없으면 새 세션 /km)</div>
+          <div className="text-[10px] text-[#9CA3AF] leading-tight">새 메시지를 2분 모아 프로젝트 세션에 /st (없으면 새 세션 /km)</div>
         </div>
         <Switch
           label="자동 처리"

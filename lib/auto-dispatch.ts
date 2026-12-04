@@ -1,6 +1,6 @@
 // 고객 메시지 자동 처리
-// - 고객(client)으로 분류한 방에 카톡·문자·메일이 오면 대기열에 넣고 5분 동안 더 오는 말을 모은다
-// - 5분이 지나면 '내 마지막 메시지 ~ 가장 최근 메시지'를 잘라, 방에 연결한 프로젝트의 Claude Code 세션(cmux 탭)에 넣는다
+// - 고객(client)으로 분류한 방에 카톡·문자·메일이 오면 대기열에 넣고 2분 동안 더 오는 말을 모은다
+// - 2분이 지나면 '내 마지막 메시지 ~ 가장 최근 메시지'를 잘라, 방에 연결한 프로젝트의 Claude Code 세션(cmux 탭)에 넣는다
 //   · 세션이 살아 있고 쉬는 중 → /st 로 넣는다 (자동배포 꺼짐이면 /st --no-deploy)
 //   · 세션이 일하는 중 → 다음 확인 때 다시 본다 (최대 약 30분)
 //   · 세션이 없음 → cmux 에 새 작업 공간을 열어 claude 를 띄우고, 뜨면 /km 으로 넣는다
@@ -29,7 +29,7 @@ import type { Message } from "./types";
 
 /** 모으는 시간. 시험할 때만 AUTO_DISPATCH_WAIT_SEC 로 줄인다 */
 const WAIT_MS =
-  Math.max(10, Number(process.env.AUTO_DISPATCH_WAIT_SEC ?? 300)) * 1000;
+  Math.max(10, Number(process.env.AUTO_DISPATCH_WAIT_SEC ?? 120)) * 1000;
 /** 세션이 바쁘거나 붙여 넣기를 거부할 때 다시 보는 최대 횟수 (확인 주기 30초 기준 약 30분) */
 const MAX_TRIES = 60;
 /** 새로 띄운 세션이 준비되기를 기다리는 최대 시간 */
@@ -501,7 +501,7 @@ async function handleRow(row: AutoDispatchRow, now: Date): Promise<void> {
   );
 }
 
-/** 워커 tick 마다 부른다. 5분이 지난 대기열만 처리 */
+/** 워커 tick 마다 부른다. 2분이 지난 대기열만 처리 */
 export async function processAutoDispatch(
   now: Date = new Date(),
 ): Promise<void> {

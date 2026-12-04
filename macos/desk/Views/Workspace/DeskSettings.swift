@@ -29,7 +29,7 @@ struct DeskSettings: View {
             VStack(alignment: .leading, spacing: 10) {
                 Toggle("답변 전송 허용 (카카오톡·메일)", isOn: toggle("send_enabled"))
                 Toggle("백그라운드 워커 활성화", isOn: toggle("worker_enabled"))
-                // 고객 방 새 메시지를 5분 모아 프로젝트 Claude 세션에 /st (세션 없으면 새로 띄워 /km)
+                // 고객 방 새 메시지를 2분 모아 프로젝트 Claude 세션에 /st (세션 없으면 새로 띄워 /km)
                 // 방별 켜기·자동배포는 오른쪽 패널에서. 이 스위치는 전체 비상 정지
                 Toggle("고객 메시지 자동 처리 (전체 스위치)", isOn: toggle("auto_dispatch_enabled"))
                 HStack {
