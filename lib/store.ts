@@ -1491,6 +1491,14 @@ export function finishAutoDispatch(
   ).run(chatId, roomName, outcome, projectPath, detail, new Date().toISOString());
 }
 
+/** 이 방에서 마지막으로 세션에 넣은(sent_*) 시각. 없으면 null */
+export function lastSentDispatchAt(chatId: string): string | null {
+  const r = getDb()
+    .prepare("SELECT at FROM auto_dispatch_log WHERE chat_id = ? AND outcome LIKE 'sent_%' ORDER BY id DESC LIMIT 1")
+    .get(chatId) as { at: string } | undefined;
+  return r?.at ?? null;
+}
+
 export function recentAutoDispatchLog(limit = 30): {
   chat_id: string; room_name: string; outcome: string; project_path: string | null; detail: string | null; at: string;
 }[] {

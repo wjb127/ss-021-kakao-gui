@@ -19,6 +19,7 @@ import {
   getCachedMessages,
   getProjectPaths,
   getSetting,
+  lastSentDispatchAt,
   listAutoDispatch,
   setSetting,
   updateAutoDispatch,
@@ -157,6 +158,7 @@ export function buildDispatchPrompt(
   projectPath: string,
   autoDeploy: boolean,
   relatedPaths: string[] = [],
+  opts: { pendingReply?: boolean } = {},
 ): string {
   // 시험용: AUTO_DISPATCH_TEST_HEAD 가 있으면 /st·/km 대신 그 글로 시작한다 (시험 세션에서 스킬이 돌지 않게)
   const testHead = process.env.AUTO_DISPATCH_TEST_HEAD;
@@ -175,8 +177,14 @@ export function buildDispatchPrompt(
     "- 고객 요청이 사실과 다르거나(기술·SEO·정책 오해 등) 그대로 하면 사이트에 손해인 경우, 그 항목은 구현하지 말고 반박하지도 마. 고객의 원래 목적을 살리는 절충안을 정해서, 응대문구에 '말씀하신 취지 인정 → 그대로 하면 생기는 문제 한 줄 → 대신 이렇게 하면 어떨지 개선안 → 괜찮으시면 그렇게 반영하겠다'는 역제안으로 써 줘. 나머지 문제없는 항목은 그대로 진행한다. 어떤 항목을 왜 보류했는지는 나에게 따로 한 줄로 알려 줘.",
     autoDeploy
       ? "- 자동배포 켜짐: 수정이 있으면 배포까지 끝내고, 마지막에 고객에게 보낼 응대문구를 복사용으로 따로 보여 줘."
-      : "- 자동배포 꺼짐: 이번 호출은 push·배포 승인이 아니다. 빌드까지만 하고(커밋은 해도 됨) push·배포 전에 멈춰서 나에게 배포 승인을 물어봐. 고객에게 보낼 응대문구는 지금 같이 써 줘.",
+      : "- 자동배포 꺼짐: 이번 호출은 push·배포 승인이 아니다. 빌드까지만 하고(커밋은 해도 됨) push·배포 전에 멈춰서 나에게 배포 승인을 물어봐. 고객에게 보낼 응대문구는 지금 같이 써 줘. 승인을 묻기 전에, 이 프로젝트에서 아직 push·배포 안 된 커밋을 이전 요청분까지 전부 모아(해시와 바뀐 것 한 줄씩) '미배포 내용'으로 정리하고 그 전체에 대한 배포 승인을 물어봐.",
   ];
+  // 지난 자동 접수 뒤로 내가 고객에게 답장을 안 보냈으면, 이전 응대문구는 아직 전달 전이다 → 합쳐서 하나로
+  if (opts.pendingReply) {
+    rules.push(
+      "- 이 방엔 아직 고객에게 보내지 않은 이전 응대문구가 있어(지난 자동 접수 뒤로 내가 답장을 안 보냈어). 이전 응대문구(이 세션의 직전 응대문구, 없으면 프로젝트 ship-evidence 의 가장 최근 request-reply.md)와 이번 내용을 합쳐, 지금 한 번에 보낼 종합 응대문구 하나로 써 줘. 이미 반영한 요청은 다시 구현하지 마.",
+    );
+  }
   // /km 경로엔 '요청 ↔ 응대문구' 짝 출력이 없어서(그건 /st 에만 있음) 여기서 모든 경로에 강제한다
   rules.push(
     "- 끝나면 맨 마지막에 두 덩어리를 나란히 출력해 줘(/st 가 이미 request-reply.md 로 출력했으면 생략). 1) '## 넣은 요청 (원문 그대로)': 이 메시지의 [자동 접수] 줄부터 '고객 원문 끝' 줄까지를 요약하지 말고 그대로 2) '## 최종 응대문구': 고객에게 보낼 문구. 같은 내용을 프로젝트의 ship-evidence/<오늘 날짜>-auto/request-reply.md 에도 저장해 줘.",
@@ -404,7 +412,11 @@ async function handleRow(row: AutoDispatchRow, now: Date): Promise<void> {
   const idle = sessions.find((s) => s.status === "idle");
   if (idle) {
     const mode = row.mode === "km" ? "km" : "st";
-    const prompt = buildDispatchPrompt(mode, row, sliced, main, autoDeploy, related);
+    // 지난번 세션에 넣은 뒤로 내 메시지가 없으면 = 이전 응대문구를 아직 안 보냄
+    const lastSent = lastSentDispatchAt(row.chat_id);
+    const myLast = sliced[0]?.is_from_me ? Date.parse(sliced[0].timestamp) : 0;
+    const pendingReply = lastSent !== null && myLast < Date.parse(lastSent);
+    const prompt = buildDispatchPrompt(mode, row, sliced, main, autoDeploy, related, { pendingReply });
     const r = await cmuxPaste(idle, prompt);
     if (r.ok) {
       finishAutoDispatch(
