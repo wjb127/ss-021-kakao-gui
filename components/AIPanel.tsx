@@ -717,13 +717,18 @@ export function AIPanel({ chat, onCloseMobile, onBoardChange, onOpenMessage, tab
             )}
             {projectPaths.length > 0 && (
               <ul className="space-y-1">
-                {projectPaths.map((p) => {
+                {projectPaths.map((p, i) => {
                   const status = exportStatus[p];
                   const isExporting = exportingPath === p;
                   const isOk = status === "✓ 저장됨";
                   return (
                     <li key={p} className="bg-[#F5F6F8] border border-[#D6D8DF] rounded p-1.5">
                       <div className="flex items-center gap-1">
+                        {projectPaths.length > 1 && i === 0 && (
+                          <span className="shrink-0 rounded bg-[#2959AA] px-1 text-[9px] font-semibold text-white" title="자동 처리는 이 프로젝트 세션에서 받고, 다른 프로젝트 요청은 /km 으로 넘긴다">
+                            대표
+                          </span>
+                        )}
                         <span className="flex-1 text-[10px] text-[#1A1F36] truncate" title={p}>
                           {p.split("/").pop() || p}
                         </span>

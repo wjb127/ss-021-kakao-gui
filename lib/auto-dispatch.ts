@@ -156,6 +156,7 @@ export function buildDispatchPrompt(
   messages: Message[],
   projectPath: string,
   autoDeploy: boolean,
+  relatedPaths: string[] = [],
 ): string {
   // 시험용: AUTO_DISPATCH_TEST_HEAD 가 있으면 /st·/km 대신 그 글로 시작한다 (시험 세션에서 스킬이 돌지 않게)
   const testHead = process.env.AUTO_DISPATCH_TEST_HEAD;
@@ -173,6 +174,13 @@ export function buildDispatchPrompt(
       ? "- 자동배포 켜짐: 수정이 있으면 배포까지 끝내고, 마지막에 고객에게 보낼 응대문구를 복사용으로 따로 보여 줘."
       : "- 자동배포 꺼짐: 이번 호출은 push·배포 승인이 아니다. 빌드까지만 하고(커밋은 해도 됨) push·배포 전에 멈춰서 나에게 배포 승인을 물어봐. 고객에게 보낼 응대문구는 지금 같이 써 줘.",
   ];
+  // 같은 고객의 다른 프로젝트: 대표 세션이 받아서, 요청이 그쪽 것이면 /km 으로 넘긴다
+  if (relatedPaths.length > 0) {
+    rules.push(
+      `- 이 세션은 대표 프로젝트(${path.basename(projectPath)})야. 같은 고객의 관련 프로젝트: ${relatedPaths.map((p) => path.basename(p)).join(", ")}.`,
+      "  요청이 관련 프로젝트 것이면 여기서 고치지 말고 `/km <그 폴더명> <요청>` 으로 그 프로젝트에서 처리해 줘(배포 규칙은 위와 같다). 여러 프로젝트에 걸치면 프로젝트마다 나눠 처리하고 응대문구는 하나로 합쳐 줘.",
+    );
+  }
   return [
     head,
     ...rules,
@@ -382,11 +390,14 @@ async function handleRow(row: AutoDispatchRow, now: Date): Promise<void> {
   }
 
   const autoDeploy = autoDeployChats().has(row.chat_id);
-  const sessions = findSessions(paths);
+  // 첫 번째로 연결한 폴더가 대표 프로젝트. 세션 찾기·새 세션은 대표에서만 (관련 프로젝트는 프롬프트로 넘긴다)
+  const main = paths[0];
+  const related = paths.slice(1);
+  const sessions = findSessions([main]);
   const idle = sessions.find((s) => s.status === "idle");
   if (idle) {
     const mode = row.mode === "km" ? "km" : "st";
-    const prompt = buildDispatchPrompt(mode, row, sliced, idle.cwd, autoDeploy);
+    const prompt = buildDispatchPrompt(mode, row, sliced, main, autoDeploy, related);
     const r = await cmuxPaste(idle, prompt);
     if (r.ok) {
       finishAutoDispatch(
