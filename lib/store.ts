@@ -757,6 +757,8 @@ export function upsertMessages(messages: Message[]): void {
   );
   const insertMany = db.transaction((msgs: Message[]) => {
     for (const m of msgs) {
+      // 카톡 '보내는 중' 임시 행(int64 최댓값 번호)은 캐시하지 않는다 — 진짜 메시지로 대체되지 않고 남아 유령이 된다
+      if (m.id === "9223372036854775807") continue;
       insert.run(
         m.id,
         m.chat_id,

@@ -501,6 +501,16 @@ export async function enrichCachedMessages(
   });
 }
 
+/**
+ * 카톡이 보내는 중인 메시지에 잠깐 붙이는 임시 번호(int64 최댓값).
+ * 진짜 번호가 붙으면 사라지는 행인데, 다른 방에서 마지막으로 보낸 파일 경로가 묻어 있는 경우가 있어
+ * 그대로 읽으면 '보내지 않은 파일'이 다른 방에 나타난다 (2026-12-05 렌트365 PDF 가 엑시트 방에 보인 사고)
+ */
+export const PENDING_SEND_ID = "9223372036854775807";
+export function isPendingSendId(id: string | number): boolean {
+  return String(id) === PENDING_SEND_ID;
+}
+
 export async function listMessages(
   chatId: string,
   since = "10d",
@@ -530,7 +540,7 @@ export async function listMessages(
       ],
       { maxBuffer: 50 * 1024 * 1024, timeout: 10_000 },
     );
-    const data = parseSafeJson(stdout) as Array<{
+    const data = (parseSafeJson(stdout) as Array<{
       id: string | number;
       chat_id: string | number;
       sender_id: string | number;
@@ -538,7 +548,7 @@ export async function listMessages(
       is_from_me: boolean;
       timestamp: string;
       type: string;
-    }>;
+    }>).filter((m) => !isPendingSendId(m.id));
     const senderNames = await fetchUserDisplayNames(
       data.filter((m) => !m.is_from_me).map((m) => String(m.sender_id)),
     );
