@@ -2,6 +2,7 @@ import { withTeamApi } from "@/lib/team-auth";
 export const GET = withTeamApi(handleGET, "chat");
 import { NextResponse, type NextRequest } from "next/server";
 import { getCachedMessages } from "@/lib/store";
+import { mappingHint } from "@/lib/mapping-hint";
 import { normalizeKakaoEvents } from "@/lib/kakao-events";
 import { getDb } from "@/lib/db";
 import path from "node:path";
@@ -38,5 +39,6 @@ async function handleGET(req: NextRequest) {
     `인박스 DB: ${path.resolve(getDb().name)}`,
     `chat_id: ${chatId}`,
   ].filter(Boolean).join(" | ").replace(/[\r\n]+/g, " ");
-  return NextResponse.json({ messages, since, sourceLine }, { headers: { "Cache-Control": "no-store" } });
+  return NextResponse.json({ messages, since, sourceLine: `${sourceLine}\n${mappingHint(chatId)}` }, { headers: { "Cache-Control": "no-store" } });
 }
+
