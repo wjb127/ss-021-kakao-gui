@@ -15,6 +15,7 @@ struct AutoDispatchCard: View {
     @State private var state: AutoState?
     @State private var busy = false
     @State private var note = ""
+    @State private var mappingCopied = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -42,6 +43,16 @@ struct AutoDispatchCard: View {
                 warning("설정의 전체 스위치가 꺼져 있어 지금은 동작하지 않아요")
             }
             if !note.isEmpty { warning(note) }
+
+            // 프로젝트 세션에 붙여 넣으면 이 방을 그 프로젝트에 연결하고 /km save 까지 하게 하는 프롬프트
+            HStack(spacing: 6) {
+                Button(mappingCopied.isEmpty ? "매핑 요청 복사" : mappingCopied) {
+                    Task { await copyMappingPrompt() }
+                }
+                .controlSize(.small)
+                .help("프로젝트 세션에 붙여 넣으면 이 방을 그 프로젝트에 연결하고 /km save 까지 한다")
+                Spacer()
+            }
         }
         .craftCard()
         .task(id: room.id) { await load() }
@@ -84,6 +95,24 @@ struct AutoDispatchCard: View {
         } catch {
             note = error.localizedDescription
         }
+    }
+
+    private func copyMappingPrompt() async {
+        struct PromptResponse: Decodable { let prompt: String }
+        let allowed = CharacterSet.alphanumerics
+        let id = room.id.addingPercentEncoding(withAllowedCharacters: allowed) ?? room.id
+        let name = room.safeName.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+        do {
+            let data = try await inbox.request("/api/project-mapping?chatId=\(id)&prompt=1&name=\(name)")
+            let prompt = try JSONDecoder().decode(PromptResponse.self, from: data).prompt
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(prompt, forType: .string)
+            mappingCopied = "✓ 복사됨"
+        } catch {
+            mappingCopied = "복사 실패"
+        }
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        mappingCopied = ""
     }
 
     private func update(_ patch: [String: Any]) async {

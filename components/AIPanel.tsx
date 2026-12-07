@@ -100,6 +100,7 @@ export function AIPanel({ chat, onCloseMobile, onBoardChange, onOpenMessage, tab
   const [projectSuggestions, setProjectSuggestions] = useState<ProjectSuggestion[]>([]);
   const [suggestError, setSuggestError] = useState<string | null>(null);
   const [suggestScanCount, setSuggestScanCount] = useState(0);
+  const [mappingCopied, setMappingCopied] = useState<"" | "ok" | "fail">("");
 
   // 채팅 변경 시 전체 초기화 + 데이터 로드
   useEffect(() => {
@@ -217,6 +218,21 @@ export function AIPanel({ chat, onCloseMobile, onBoardChange, onOpenMessage, tab
     } catch {
       setSendError("복사하지 못했어요. 내용을 선택해서 복사해 주세요.");
     }
+  }
+
+  // 다른 Claude 세션에 붙여 넣을 '이 방을 그 프로젝트에 연결 + /km save' 요청 프롬프트
+  async function copyMappingPrompt() {
+    if (!chat) return;
+    try {
+      const res = await fetch(`/api/project-mapping?chatId=${encodeURIComponent(chat.id)}&prompt=1&name=${encodeURIComponent(chat.display_name ?? "")}`);
+      const data = (await res.json()) as { prompt?: string; error?: string };
+      if (!res.ok || !data.prompt) throw new Error(data.error || "prompt 없음");
+      await navigator.clipboard.writeText(data.prompt);
+      setMappingCopied("ok");
+    } catch {
+      setMappingCopied("fail");
+    }
+    setTimeout(() => setMappingCopied(""), 1500);
   }
 
   async function confirmSend() {
@@ -674,6 +690,13 @@ export function AIPanel({ chat, onCloseMobile, onBoardChange, onOpenMessage, tab
             <AutoDispatchToggles key={`${chat.id}#${projectPaths.length}`} chatId={chat.id} readOnly={readOnly} />
             <div className="flex items-center justify-between gap-2 mb-1">
               <div className="text-[10px] text-[#6B7280]">프로젝트 경로 연동</div>
+              <button
+                onClick={copyMappingPrompt}
+                className={`ml-auto text-[10px] px-2 py-1 rounded transition-colors ${mappingCopied === "ok" ? "bg-green-500 text-white" : mappingCopied === "fail" ? "bg-red-100 text-red-600" : "bg-[#E8E9EC] hover:bg-[#D6D8DF] text-[#1A1F36]"}`}
+                title="프로젝트 세션에 붙여 넣으면 이 방을 그 프로젝트에 연결하고 /km save 까지 한다"
+              >
+                {mappingCopied === "ok" ? "✓ 복사됨" : mappingCopied === "fail" ? "복사 실패" : "매핑 요청 복사"}
+              </button>
               <button
                 data-admin-only
                 onClick={suggestProjects}
