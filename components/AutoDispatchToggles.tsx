@@ -131,7 +131,7 @@ export function AutoDispatchToggles({ chatId, roomName, readOnly }: { chatId: st
           onChange={(v) => update({ deploy: v })}
         />
       </div>
-      {state?.enabled && st && (
+      {st && !noProject && (
         <div className="rounded bg-[#F5F6F8] p-1.5 space-y-1">
           <div className="flex items-center gap-1 text-[10px]">
             <span className={`h-1.5 w-1.5 rounded-full ${q ? "bg-orange-500" : "bg-green-500"}`} />

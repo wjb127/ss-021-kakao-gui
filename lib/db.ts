@@ -257,6 +257,11 @@ export function getDb(): Database.Database {
     mode TEXT NOT NULL DEFAULT 'st',
     updated_at TEXT NOT NULL
   )`);
+  // forced: 패널 '지금 실행'으로 넣은 줄 (마지막이 내 메시지여도 직전 대화를 넣는다)
+  {
+    const cols = new Set((_db.prepare("PRAGMA table_info(auto_dispatch)").all() as { name: string }[]).map((c) => c.name));
+    if (!cols.has("forced")) _db.exec("ALTER TABLE auto_dispatch ADD COLUMN forced INTEGER NOT NULL DEFAULT 0");
+  }
   // 처리 기록 (내용 없이 결과만)
   _db.exec(`CREATE TABLE IF NOT EXISTS auto_dispatch_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

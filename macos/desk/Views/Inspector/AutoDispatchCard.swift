@@ -73,7 +73,7 @@ struct AutoDispatchCard: View {
             }
             if !note.isEmpty { warning(note) }
 
-            if let state, state.enabled, let st = state.status {
+            if let state, !state.projectPaths.isEmpty, let st = state.status {
                 statusBox(st, master: state.master)
             }
 

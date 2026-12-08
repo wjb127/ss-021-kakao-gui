@@ -1444,6 +1444,12 @@ export interface AutoDispatchRow {
   spawned_at: string | null;
   mode: string;
   updated_at: string;
+  forced?: number;
+}
+
+/** 패널 '지금 실행' 표시 */
+export function markAutoDispatchForced(chatId: string): void {
+  getDb().prepare("UPDATE auto_dispatch SET forced = 1 WHERE chat_id = ?").run(chatId);
 }
 
 /** 대기열에 없을 때만 넣는다 (이미 기다리는 중이면 5분 창을 늘리지 않는다) */

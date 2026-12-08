@@ -21,6 +21,7 @@ import {
   getCachedMessages,
   getProjectPaths,
   getSetting,
+  markAutoDispatchForced,
   lastSentDispatchAt,
   listAutoDispatch,
   setSetting,
@@ -117,6 +118,31 @@ async function loadMessages(chatId: string): Promise<Message[]> {
   if (chatId.startsWith("manual_")) return getCachedMessages(chatId);
   const fresh = await listMessages(chatId, "14d", 300);
   return fresh.length > 0 ? fresh : getCachedMessages(chatId);
+}
+
+/**
+ * '지금 실행'용: 마지막이 내 메시지라 sliceFromMyLast 가 null 일 때, 마지막 고객 메시지 직전의 내 메시지부터 끝까지.
+ * (내 마지막 답장까지 포함해서 넘기므로 세션이 이미 답한 내용인지 판단할 수 있다). 고객 메시지가 아예 없으면 null
+ */
+export function sliceLastExchange(messages: Message[]): Message[] | null {
+  const sorted = messages
+    .filter((m) => m.type !== "system" && !m.is_deleted)
+    .sort((a, b) =>
+      a.timestamp === b.timestamp ? a.id.localeCompare(b.id) : a.timestamp.localeCompare(b.timestamp),
+    );
+  let lastClient = -1;
+  sorted.forEach((m, i) => {
+    if (!m.is_from_me) lastClient = i;
+  });
+  if (lastClient < 0) return null;
+  let start = 0;
+  for (let i = lastClient - 1; i >= 0; i--) {
+    if (sorted[i].is_from_me) {
+      start = i;
+      break;
+    }
+  }
+  return sorted.slice(start).slice(-MAX_MESSAGES);
 }
 
 /** 내 마지막 메시지부터 가장 최근까지. 그 뒤로 고객 메시지가 없으면(이미 답함) null */
@@ -402,7 +428,9 @@ async function handleRow(row: AutoDispatchRow, now: Date): Promise<void> {
     return;
   }
 
-  const sliced = sliceFromMyLast(await loadMessages(row.chat_id));
+  const all = await loadMessages(row.chat_id);
+  // 패널 '지금 실행'이면 마지막이 내 메시지여도 직전 대화(내 마지막 톡 ~ 마지막 채팅)를 넣는다
+  const sliced = sliceFromMyLast(all) ?? (row.forced ? sliceLastExchange(all) : null);
   if (!sliced) {
     finishAutoDispatch(
       row.chat_id,
@@ -604,6 +632,7 @@ export async function runAutoDispatchNow(chatId: string, roomName: string): Prom
   if (getProjectPaths(chatId).length === 0) return { ok: false, message: "연결된 프로젝트가 없어요." };
   if (inFlight.has(chatId)) return { ok: false, message: "이미 처리 중이에요." };
   enqueueAutoDispatch(chatId, roomName, new Date());
+  markAutoDispatchForced(chatId);
   const row = getAutoDispatchRow(chatId);
   if (!row) return { ok: false, message: "대기열을 만들지 못했어요." };
   await guardedHandle(row, new Date());
