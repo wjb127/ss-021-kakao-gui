@@ -9,7 +9,7 @@
 //   로그에는 고객 이름·내용을 남기지 않는다
 
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { listMessages } from "./kakaocli";
@@ -50,6 +50,42 @@ const CMUX =
   process.env.CMUX_BIN || "/Applications/cmux.app/Contents/Resources/bin/cmux";
 const CLAUDE_CMD = process.env.AUTO_DISPATCH_CLAUDE_CMD || "claude";
 const SESSIONS_DIR = path.join(os.homedir(), ".claude", "sessions");
+const PROJECTS_DIR = path.join(os.homedir(), ".claude", "projects");
+
+/** 대화 기록(jsonl) 끝부분만 읽어, 마지막 줄이 '턴 종료'(turn_duration)면 그 시각(ms). 아니면 null */
+function lastTurnEndAt(cwd: string, sessionId: string): number | null {
+  if (!sessionId) return null;
+  const file = path.join(PROJECTS_DIR, cwd.replace(/[^A-Za-z0-9]/g, "-"), `${sessionId}.jsonl`);
+  let fd: number | null = null;
+  try {
+    fd = openSync(file, "r");
+    const size = fstatSync(fd).size;
+    const len = Math.min(size, 64 * 1024);
+    const buf = Buffer.alloc(len);
+    readSync(fd, buf, 0, len, size - len);
+    const lines = buf.toString("utf-8").split("\n").filter((l) => l.trim());
+    const last = lines[lines.length - 1];
+    if (!last) return null;
+    const d = JSON.parse(last) as { type?: string; subtype?: string; timestamp?: string };
+    if (d.type === "system" && d.subtype === "turn_duration" && d.timestamp) return Date.parse(d.timestamp);
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
+/**
+ * 세션 파일 status 는 믿을 수 없을 때가 있다 (실측: 일이 끝났는데 'busy' 로 1시간 넘게 남음, 백그라운드 셸이 있으면 'shell').
+ * idle·shell 은 쉬는 중. busy 여도 대화 기록 마지막 줄이 상태 갱신 뒤의 턴 종료면 쉬는 중으로 본다
+ */
+function effectiveStatus(status: string, statusAt: number, cwd: string, sessionId: string): string {
+  if (status === "idle" || status === "shell") return "idle";
+  const ended = lastTurnEndAt(cwd, sessionId);
+  if (ended !== null && ended >= statusAt) return "idle";
+  return status;
+}
 
 export function isAutoDispatchOn(): boolean {
   return getSetting("auto_dispatch_enabled") === "1";
@@ -308,16 +344,18 @@ export function findSessions(projectPaths: string[]): LiveSession[] {
     }
     const pid = Number(d.pid ?? f.replace(".json", ""));
     if (d.kind !== "interactive" || !pid || !alive(pid)) continue;
-    const cwd = real(String(d.cwd ?? ""));
+    const rawCwd = String(d.cwd ?? "");
+    const cwd = real(rawCwd);
     if (!roots.some((r) => cwd === r || cwd.startsWith(r + path.sep))) continue;
     const target = cmuxTarget(pid);
     if (!target) continue;
+    const updatedAt = Number(d.statusUpdatedAt ?? d.updatedAt ?? 0);
     found.push({
       pid,
-      status: String(d.status ?? ""),
+      status: effectiveStatus(String(d.status ?? ""), updatedAt, rawCwd, String(d.sessionId ?? "")),
       cwd,
       ...target,
-      updatedAt: Number(d.statusUpdatedAt ?? d.updatedAt ?? 0),
+      updatedAt,
     });
   }
   return found.sort(
