@@ -1493,6 +1493,18 @@ export function finishAutoDispatch(
   ).run(chatId, roomName, outcome, projectPath, detail, new Date().toISOString());
 }
 
+/** 이 방의 대기열 줄 (없으면 null) */
+export function getAutoDispatchRow(chatId: string): AutoDispatchRow | null {
+  return (getDb().prepare("SELECT * FROM auto_dispatch WHERE chat_id = ?").get(chatId) as AutoDispatchRow | undefined) ?? null;
+}
+
+/** 이 방의 처리 기록 (내용 없이 결과만), 최근 순 */
+export function autoDispatchLogFor(chatId: string, limit = 5): { outcome: string; detail: string | null; at: string }[] {
+  return getDb()
+    .prepare("SELECT outcome, detail, at FROM auto_dispatch_log WHERE chat_id = ? ORDER BY id DESC LIMIT ?")
+    .all(chatId, limit) as never;
+}
+
 /** 이 방에서 마지막으로 세션에 넣은(sent_*) 시각. 없으면 null */
 export function lastSentDispatchAt(chatId: string): string | null {
   const r = getDb()

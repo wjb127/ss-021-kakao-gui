@@ -115,7 +115,7 @@ async function tick(state: { running: boolean }): Promise<void> {
       })
       .catch((e) => console.error("[worker] 메일 가져오기 에러:", e instanceof Error ? e.message : e));
 
-    // 고객 메시지 자동 처리: 5분 모은 대기열을 프로젝트 Claude 세션으로 넘긴다 (auto_dispatch_enabled 일 때만)
+    // 고객 메시지 자동 처리: 2분 모은 대기열을 프로젝트 Claude 세션으로 넘긴다 (auto_dispatch_enabled 일 때만)
     try {
       await processAutoDispatch(new Date());
     } catch (e) {

@@ -6,7 +6,14 @@ export const POST = withTeamApi(handlePOST, "admin");
 // deploy:  이 방은 자동 처리 때 배포까지 할지(auto_deploy_chats). 꺼져 있으면 빌드까지만 하고 배포는 세션에서 승인
 import { NextRequest, NextResponse } from "next/server";
 import { getProjectPaths, getSetting } from "@/lib/store";
-import { autoDeployChats, autoDispatchChats, setRoomAutoFlag } from "@/lib/auto-dispatch";
+import {
+  autoDeployChats,
+  autoDispatchChats,
+  autoDispatchStatus,
+  cancelAutoDispatch,
+  runAutoDispatchNow,
+  setRoomAutoFlag,
+} from "@/lib/auto-dispatch";
 
 export const dynamic = "force-dynamic";
 
@@ -16,6 +23,8 @@ function state(chatId: string) {
     deploy: autoDeployChats().has(chatId),
     master: getSetting("auto_dispatch_enabled") === "1",
     projectPaths: getProjectPaths(chatId),
+    // 남은 대기 시간·세션 상태·최근 처리 기록 (패널에서 도는지 확인용)
+    status: autoDispatchStatus(chatId),
   };
 }
 
@@ -26,8 +35,23 @@ async function handleGET(req: NextRequest) {
 }
 
 async function handlePOST(req: NextRequest) {
-  const { chatId, enabled, deploy } = (await req.json()) as { chatId?: string; enabled?: boolean; deploy?: boolean };
+  const { chatId, enabled, deploy, action, roomName } = (await req.json()) as {
+    chatId?: string;
+    enabled?: boolean;
+    deploy?: boolean;
+    action?: "run_now" | "cancel";
+    roomName?: string;
+  };
   if (!chatId) return NextResponse.json({ error: "chatId required" }, { status: 400 });
+  // 지금 실행: 2분 대기를 건너뛰고 바로 세션에 넣는다 / 취소: 대기 중인 처리를 지운다
+  if (action === "run_now") {
+    const r = await runAutoDispatchNow(chatId, roomName ?? "");
+    return NextResponse.json({ ...state(chatId), actionResult: r });
+  }
+  if (action === "cancel") {
+    const ok = cancelAutoDispatch(chatId);
+    return NextResponse.json({ ...state(chatId), actionResult: { ok, message: ok ? "대기 중인 처리를 취소했어요." : "취소할 대기열이 없거나 처리 중이에요." } });
+  }
   if (typeof enabled === "boolean") {
     setRoomAutoFlag("auto_dispatch_chats", chatId, enabled);
     // 자동 처리를 끄면 자동배포도 같이 끈다 (다시 켰을 때 모르게 배포까지 가지 않게)

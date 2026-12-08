@@ -687,7 +687,7 @@ export function AIPanel({ chat, onCloseMobile, onBoardChange, onOpenMessage, tab
         {/* ── 연동 탭 ── */}
         {tab === "연동" && (
           <div className="p-3 space-y-2">
-            <AutoDispatchToggles key={`${chat.id}#${projectPaths.length}`} chatId={chat.id} readOnly={readOnly} />
+            <AutoDispatchToggles key={`${chat.id}#${projectPaths.length}`} chatId={chat.id} roomName={chat.display_name ?? ""} readOnly={readOnly} />
             <div className="flex items-center justify-between gap-2 mb-1">
               <div className="text-[10px] text-[#6B7280]">프로젝트 경로 연동</div>
               <button
