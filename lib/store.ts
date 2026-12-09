@@ -997,9 +997,12 @@ export function incrementDailyCount(prefix: string): number {
 }
 
 function formatPreviewText(text: string, type: string): string {
-  const cleaned = text.replace(/\s+/g, " ").trim();
+  // 원문에 반쪽 이모지가 있어도 JSON 을 엄격히 읽는 데스크 앱이 목록 전체를 버리지 않게 정리한다.
+  const cleaned = text.toWellFormed().replace(/\s+/g, " ").trim();
   if (cleaned) {
-    return cleaned.length > 80 ? `${cleaned.slice(0, 79)}…` : cleaned;
+    // UTF-16 단위로 자르면 이모지가 반쪽이 나므로 글자(코드 포인트) 단위로 자른다.
+    const chars = Array.from(cleaned);
+    return chars.length > 80 ? `${chars.slice(0, 79).join("")}…` : cleaned;
   }
   if (type === "photo" || type === "image" || type === "multi_photo") return "[사진]";
   if (type === "video") return "[동영상]";
