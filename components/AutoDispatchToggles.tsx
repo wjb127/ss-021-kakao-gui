@@ -1,5 +1,5 @@
 "use client";
-// 오른쪽 패널 '연동' 탭: 이 방의 고객 메시지 자동 처리 / 자동배포 토글
+// 오른쪽 패널 '연동' 탭: 이 방의 고객 메시지 자동 처리 / 자동배포 / 응대문구만 토글
 import { useCallback, useEffect, useState } from "react";
 
 interface AutoStatus {
@@ -14,6 +14,7 @@ interface AutoStatus {
 interface AutoState {
   enabled: boolean;
   deploy: boolean;
+  replyOnly?: boolean;
   master: boolean;
   projectPaths: string[];
   status?: AutoStatus;
@@ -71,7 +72,7 @@ export function AutoDispatchToggles({ chatId, roomName, readOnly }: { chatId: st
   }, [load]);
 
   const update = useCallback(
-    async (patch: { enabled?: boolean; deploy?: boolean; action?: "run_now" | "cancel"; roomName?: string }) => {
+    async (patch: { enabled?: boolean; deploy?: boolean; replyOnly?: boolean; action?: "run_now" | "cancel"; roomName?: string }) => {
       setBusy(true);
       setError("");
       try {
@@ -129,6 +130,18 @@ export function AutoDispatchToggles({ chatId, roomName, readOnly }: { chatId: st
           on={!!state?.deploy}
           disabled={readOnly || busy || !state?.enabled}
           onChange={(v) => update({ deploy: v })}
+        />
+      </div>
+      <div className="flex items-center gap-2">
+        <div className="flex-1 min-w-0">
+          <div className="text-[11px] font-semibold text-[#1A1F36]">응대문구만</div>
+          <div className="text-[10px] text-[#9CA3AF] leading-tight">구현·커밋·배포 없이 /kr 로 응대문구와 할 일만 (켜면 자동배포는 꺼짐)</div>
+        </div>
+        <Switch
+          label="응대문구만"
+          on={!!state?.replyOnly}
+          disabled={readOnly || busy || !state?.enabled}
+          onChange={(v) => update({ replyOnly: v })}
         />
       </div>
       {st && !noProject && (

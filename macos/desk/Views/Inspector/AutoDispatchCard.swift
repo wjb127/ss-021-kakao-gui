@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 오른쪽 패널: 이 방의 고객 메시지 자동 처리 / 자동배포 토글 (웹 '연동' 탭과 같은 /api/auto-dispatch)
+/// 오른쪽 패널: 이 방의 고객 메시지 자동 처리 / 자동배포 / 응대문구만 토글 (웹 '연동' 탭과 같은 /api/auto-dispatch)
 struct AutoDispatchCard: View {
     @ObservedObject var inbox: InboxStore
     let room: Room
@@ -33,6 +33,7 @@ struct AutoDispatchCard: View {
     private struct AutoState: Decodable {
         let enabled: Bool
         let deploy: Bool
+        let replyOnly: Bool?
         let master: Bool
         let projectPaths: [String]
         let status: Status?
@@ -65,6 +66,13 @@ struct AutoDispatchCard: View {
                 isOn: state?.deploy ?? false,
                 disabled: !inbox.admin || busy || state?.enabled != true
             ) { value in Task { await update(["deploy": value]) } }
+
+            toggleRow(
+                title: "응대문구만",
+                hint: "구현·커밋·배포 없이 /kr 로 응대문구와 할 일만 (켜면 자동배포는 꺼짐)",
+                isOn: state?.replyOnly ?? false,
+                disabled: !inbox.admin || busy || state?.enabled != true
+            ) { value in Task { await update(["replyOnly": value]) } }
 
             if noProject {
                 warning("프로젝트 경로를 먼저 연결해야 켤 수 있어요")
