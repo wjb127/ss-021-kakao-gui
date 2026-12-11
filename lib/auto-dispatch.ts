@@ -1,11 +1,13 @@
 // 고객 메시지 자동 처리
 // - 고객(client)으로 분류한 방에 카톡·문자·메일이 오면 대기열에 넣고 2분 동안 더 오는 말을 모은다
-// - 2분이 지나면 '내 마지막 메시지 ~ 가장 최근 메시지'를 잘라, 방에 연결한 프로젝트의 Claude Code 세션(cmux 탭)에 넣는다
+// - 2분이 지나면 '내 마지막 메시지 ~ 가장 최근 메시지'를 잘라, 방에 연결한 프로젝트의 Claude Code 세션(Herdr 터미널, 예전 cmux 탭도)에 넣는다
 //   · 세션이 살아 있고 쉬는 중 → /st 로 넣는다 (자동배포 꺼짐이면 /st --no-deploy)
 //   · 세션이 일하는 중 → 끝날 때까지 기다렸다가 넣는다 (그사이 온 후속 메시지도 같이. 30분 넘으면 알림만 한 번, 12시간까지 대기)
-//   · 세션이 없음 → cmux 에 새 작업 공간을 열어 claude 를 띄우고, 뜨면 /km 으로 넣는다
+//   · 세션이 없음 → Herdr 에 새 스페이스를 열어 claude 를 띄우고, 뜨면 /km 으로 넣는다
+//     (Herdr 앱이 안 되면 hc 로 터미널만, 그것도 안 되면 cmux)
 // - 안전: 설정 auto_dispatch_enabled === "1" 일 때만. 고객 글은 셸을 거치지 않고 표준 입력으로만 넘긴다.
-//   입력창에 쓰던 글이나 확인창이 있으면 cmux 가 거부하므로(--force 안 씀) 사람이 쓰는 중인 세션을 덮지 않는다.
+//   확인창이 떠 있으면 Herdr·cmux 둘 다 거부한다(--force 안 씀). 쓰던 글이 있으면 cmux 는 거부하고,
+//   Herdr 는 그 사람이 보내거나 지울 때까지(마지막 키 입력 뒤 최대 60초) 기다렸다 넣는다.
 //   로그에는 고객 이름·내용을 남기지 않는다
 
 import { execFile, execFileSync, spawn } from "node:child_process";
@@ -48,6 +50,10 @@ const MAX_CHARS = 3000;
 
 const CMUX =
   process.env.CMUX_BIN || "/Applications/cmux.app/Contents/Resources/bin/cmux";
+const HC_BIN =
+  process.env.HC_BIN || path.join(os.homedir(), ".local", "bin", "herdr-core");
+const HERDR_APP_BIN =
+  process.env.HERDR_APP_BIN || path.join(os.homedir(), ".local", "bin", "herdr-app");
 const CLAUDE_CMD = process.env.AUTO_DISPATCH_CLAUDE_CMD || "claude";
 const SESSIONS_DIR = path.join(os.homedir(), ".claude", "sessions");
 const PROJECTS_DIR = path.join(os.homedir(), ".claude", "projects");
@@ -282,12 +288,16 @@ export function buildDispatchPrompt(
 
 // ─── 세션 찾기 ──────────────────────────────────────────────────────────────
 
+/** 붙여 넣을 곳: Herdr 터미널 또는 cmux 탭 */
+type SessionTarget =
+  | { kind: "herdr"; terminal: string }
+  | { kind: "cmux"; workspace: string; surface: string };
+
 interface LiveSession {
   pid: number;
   status: string;
   cwd: string;
-  workspace: string;
-  surface: string;
+  target: SessionTarget;
   updatedAt: number;
 }
 
@@ -308,19 +318,19 @@ function alive(pid: number): boolean {
   }
 }
 
-/** 프로세스 환경변수에서 cmux 탭 위치를 읽는다 (값은 기록하지 않음) */
-function cmuxTarget(
-  pid: number,
-): { workspace: string; surface: string } | null {
+/** 프로세스 환경변수에서 Herdr 터미널(우선) 또는 cmux 탭 위치를 읽는다 (값은 기록하지 않음) */
+function sessionTarget(pid: number): SessionTarget | null {
   try {
     const out = execFileSync(
       "ps",
       ["eww", "-o", "command=", "-p", String(pid)],
       { encoding: "utf-8" },
     );
+    const hc = /(?:^|\s)HC_TERMINAL_ID=(\S+)/.exec(out)?.[1];
+    if (hc) return { kind: "herdr", terminal: hc };
     const ws = /(?:^|\s)CMUX_WORKSPACE_ID=(\S+)/.exec(out)?.[1];
     const sf = /(?:^|\s)CMUX_SURFACE_ID=(\S+)/.exec(out)?.[1];
-    return ws && sf ? { workspace: ws, surface: sf } : null;
+    return ws && sf ? { kind: "cmux", workspace: ws, surface: sf } : null;
   } catch {
     return null;
   }
@@ -348,14 +358,14 @@ export function findSessions(projectPaths: string[]): LiveSession[] {
     const rawCwd = String(d.cwd ?? "");
     const cwd = real(rawCwd);
     if (!roots.some((r) => cwd === r || cwd.startsWith(r + path.sep))) continue;
-    const target = cmuxTarget(pid);
+    const target = sessionTarget(pid);
     if (!target) continue;
     const updatedAt = Number(d.statusUpdatedAt ?? d.updatedAt ?? 0);
     found.push({
       pid,
       status: effectiveStatus(String(d.status ?? ""), updatedAt, rawCwd, String(d.sessionId ?? "")),
       cwd,
-      ...target,
+      target,
       updatedAt,
     });
   }
@@ -366,10 +376,45 @@ export function findSessions(projectPaths: string[]): LiveSession[] {
   );
 }
 
-// ─── cmux ───────────────────────────────────────────────────────────────────
+// ─── 붙여 넣기·새 세션 (Herdr 우선, cmux 는 예전 탭용) ─────────────────────────
+
+/** 세션에 글을 붙여 넣고 제출한다 */
+export function pasteInto(
+  t: SessionTarget,
+  text: string,
+): Promise<{ ok: boolean; err: string }> {
+  return t.kind === "herdr" ? herdrSend(t.terminal, text) : cmuxPaste(t, text);
+}
+
+/** Herdr 터미널에 붙여 넣고 Enter. 확인창이면 거부하고, 사람이 쓰던 글은 보내거나 지울 때까지 기다린다 (--force 안 씀).
+ *  글은 셸을 거치지 않고 인자로 바로 넘긴다 */
+function herdrSend(
+  terminal: string,
+  text: string,
+): Promise<{ ok: boolean; err: string }> {
+  return new Promise((resolve) => {
+    execFile(
+      HC_BIN,
+      ["send", terminal, text, "--json"],
+      { timeout: 120_000, maxBuffer: 1 << 20 },
+      (err, stdout, stderr) => {
+        if (err) {
+          resolve({ ok: false, err: `${err.message} ${String(stderr)}`.trim().slice(0, 200) });
+          return;
+        }
+        // 확인창 등으로 넣지 못하면 started 가 true 가 아니다
+        let started = false;
+        try {
+          started = JSON.parse(String(stdout)).started === true;
+        } catch {}
+        resolve({ ok: started, err: String(stdout).trim().slice(0, 200) });
+      },
+    );
+  });
+}
 
 /** 표준 입력으로 붙여 넣고 제출. 쓰던 글·확인창이 있으면 cmux 가 거부한다 (--force 안 씀) */
-export function cmuxPaste(
+function cmuxPaste(
   s: { workspace: string; surface: string },
   text: string,
 ): Promise<{ ok: boolean; err: string }> {
@@ -399,6 +444,45 @@ export function cmuxPaste(
     );
     child.stdin.end(text);
   });
+}
+
+/** 새 세션: Herdr 앱 스페이스 → (앱이 안 되면) hc 터미널 → (Herdr 가 없으면) cmux 작업 공간 */
+async function newSession(cwd: string): Promise<{ ok: boolean; err: string }> {
+  const skip = getSetting("claude_skip_permissions") === "1";
+  const argv = [CLAUDE_CMD, ...(skip ? ["--dangerously-skip-permissions"] : [])];
+  const errs: string[] = [];
+  const run = (bin: string, args: string[]) =>
+    new Promise<{ ok: boolean; err: string }>((resolve) =>
+      execFile(bin, args, { timeout: 20_000 }, (err, stdout, stderr) =>
+        resolve({
+          ok: !err,
+          err: err ? `${err.message} ${String(stderr)}`.trim().slice(0, 200) : String(stdout).trim().slice(0, 200),
+        }),
+      ),
+    );
+  if (existsSync(HERDR_APP_BIN)) {
+    const r = await run(HERDR_APP_BIN, [
+      "do",
+      "space.new",
+      "--name",
+      `자동 · ${path.basename(cwd)}`,
+      "--folder",
+      cwd,
+      "--argv",
+      JSON.stringify(argv),
+      "--focus",
+      "false",
+    ]);
+    if (r.ok && /"terminal"/.test(r.err)) return { ok: true, err: "herdr space" };
+    errs.push(`herdr-app: ${r.err}`);
+  }
+  if (existsSync(HC_BIN)) {
+    const r = await run(HC_BIN, ["run", "--bg", "--no-parent", "--no-notify", "--keep", "--cwd", cwd, "--json", "--", ...argv]);
+    if (r.ok) return { ok: true, err: "herdr terminal" };
+    errs.push(`hc: ${r.err}`);
+  }
+  const r = await cmuxNewWorkspace(cwd);
+  return r.ok ? r : { ok: false, err: [...errs, `cmux: ${r.err}`].join(" / ").slice(0, 400) };
 }
 
 function cmuxNewWorkspace(cwd: string): Promise<{ ok: boolean; err: string }> {
@@ -495,7 +579,7 @@ async function handleRow(row: AutoDispatchRow, now: Date): Promise<void> {
     const myLast = sliced[0]?.is_from_me ? Date.parse(sliced[0].timestamp) : 0;
     const pendingReply = lastSent !== null && myLast < Date.parse(lastSent);
     const prompt = buildDispatchPrompt(mode, row, sliced, main, autoDeploy, related, { pendingReply });
-    const r = await cmuxPaste(idle, prompt);
+    const r = await pasteInto(idle.target, prompt);
     if (r.ok) {
       finishAutoDispatch(
         row.chat_id,
@@ -573,7 +657,7 @@ async function handleRow(row: AutoDispatchRow, now: Date): Promise<void> {
     );
     return;
   }
-  const r = await cmuxNewWorkspace(paths[0]);
+  const r = await newSession(paths[0]);
   if (!r.ok) {
     finishAutoDispatch(
       row.chat_id,
