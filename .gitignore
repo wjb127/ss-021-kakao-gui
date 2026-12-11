@@ -50,8 +50,7 @@ memory/
 *.tsbuildinfo
 next-env.d.ts
 
-# PWA (next-pwa 자동 생성)
-public/sw.js
+# PWA (next-pwa 자동 생성 — 지금은 안 씀. public/sw.js 는 직접 작성한 오프라인 안내용이라 추적한다)
 public/sw.js.map
 public/workbox-*.js
 public/workbox-*.js.map

@@ -15,6 +15,11 @@ export function TeamShell({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<TeamUser | null>(null);
   const [error, setError] = useState(false);
 
+  // 홈 화면 앱: 맥 서버에 못 닿으면 오프라인 안내를 보여 줄 서비스 워커 (화면 이동 실패 때만 동작)
+  useEffect(() => {
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }, []);
+
   useEffect(() => {
     if (publicPage) return;
     let disposed = false;

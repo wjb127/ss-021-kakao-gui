@@ -19,7 +19,8 @@ export const metadata: Metadata = {
   manifest: "/manifest.json",
   appleWebApp: {
     capable: true,
-    statusBarStyle: "black-translucent",
+    // 홈 화면 앱: 화면이 시계·노치 아래로 깔리지 않게 기본 상태바를 쓴다 (black-translucent 는 상단 메뉴가 겹친다)
+    statusBarStyle: "default",
     title: "카카오 인박스",
   },
 };
@@ -37,7 +38,7 @@ export default function RootLayout({
       <head>
         {/* 라이트 테마 theme-color */}
         <meta name="theme-color" content="#D6D8DF" />
-        <link rel="apple-touch-icon" href="/icon.svg" />
+        <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
       </head>
       <body className="h-full overflow-hidden"><TeamShell>{children}</TeamShell></body>
     </html>
