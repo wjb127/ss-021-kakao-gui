@@ -1,6 +1,6 @@
 // 고객 메시지 자동 처리
 // - 고객(client)으로 분류한 방에 카톡·문자·메일이 오면 대기열에 넣고 2분 동안 더 오는 말을 모은다
-// - 2분이 지나면 '내 마지막 메시지 ~ 가장 최근 메시지'를 잘라, 방에 연결한 프로젝트의 Claude Code 세션(Herdr 터미널, 예전 cmux 탭도)에 넣는다
+// - 2분이 지나면 '내 마지막 메시지 ~ 가장 최근 메시지'를 잘라, 방에 연결한 프로젝트의 Claude Code 세션(Herdr 터미널. Herdr 가 있으면 예전 cmux 탭 세션은 건너뛴다)에 넣는다
 //   · 세션이 살아 있고 쉬는 중 → /st 로 넣는다 (자동배포 꺼짐이면 /st --no-deploy)
 //   · 세션이 일하는 중 → 끝날 때까지 기다렸다가 넣는다 (그사이 온 후속 메시지도 같이. 30분 넘으면 알림만 한 번, 12시간까지 대기)
 //   · 세션이 없음 → Herdr 에 새 스페이스를 열어 claude 를 띄우고, 뜨면 /km 으로 넣는다
@@ -396,6 +396,7 @@ function sessionTarget(pid: number): SessionTarget | null {
 /** 이 프로젝트 폴더(또는 그 하위 폴더)에서 돌고 있는 대화형 Claude Code 세션. 쉬는 중·최근 순 */
 export function findSessions(projectPaths: string[]): LiveSession[] {
   const roots = projectPaths.map(real);
+  const herdrInstalled = existsSync(HC_BIN);
   const found: LiveSession[] = [];
   let files: string[] = [];
   try {
@@ -417,6 +418,8 @@ export function findSessions(projectPaths: string[]): LiveSession[] {
     if (!roots.some((r) => cwd === r || cwd.startsWith(r + path.sep))) continue;
     const target = sessionTarget(pid);
     if (!target) continue;
+    // Herdr 가 있으면 예전 cmux 탭 세션은 쓰지 않는다 → 그 프로젝트는 Herdr 에 새 세션을 연다
+    if (target.kind === "cmux" && herdrInstalled) continue;
     const updatedAt = Number(d.statusUpdatedAt ?? d.updatedAt ?? 0);
     found.push({
       pid,
