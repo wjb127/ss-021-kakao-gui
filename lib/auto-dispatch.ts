@@ -768,7 +768,9 @@ export async function processAutoDispatch(
   g.__autoDispatchLastTick = now.toISOString();
   if (!isAutoDispatchOn()) return;
   for (const row of listAutoDispatch()) {
-    if (now.getTime() - Date.parse(row.first_seen_at) < WAIT_MS) continue;
+    // '지금 실행'을 눌렀거나 새 세션을 이미 띄운 방은 2분 모으기를 건너뛴다 (띄운 세션이 뜨는 대로 넣게)
+    const skipWait = !!row.forced || !!row.spawned_at;
+    if (!skipWait && now.getTime() - Date.parse(row.first_seen_at) < WAIT_MS) continue;
     await guardedHandle(row, now);
   }
 }
