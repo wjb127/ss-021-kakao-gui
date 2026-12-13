@@ -651,7 +651,7 @@ private func buildAttributedTranscript(
         if let quote = entry.reply {
             let quoteURL = URL(string: "kakao-quote://\(quote.messageId)")!
             let qSender = quote.senderName ?? "원문"
-            let qText = quote.text.replacingOccurrences(of: "\n", with: " ")
+            let qText = quote.text.components(separatedBy: .newlines).joined(separator: " ")
             let clippedQuote = qText.count > 90 ? String(qText.prefix(89)) + "…" : qText
             bubbleContent.append(NSAttributedString(
                 string: "↪ \(qSender): \(clippedQuote)\u{2028}",
@@ -688,9 +688,11 @@ private func buildAttributedTranscript(
         let bodyText = (entry.text.isEmpty && !entry.hasMedia) ? "[\(entry.mediaLabel)]"
             : (isPlaceholderText ? "" : entry.text)
         if !bodyText.isEmpty {
+            // 문단 나눔 문자(\r 단독·\u{2029} 등)가 남으면 줄마다 말풍선이 따로 그려져 겹친다 → 전부 말풍선 안 줄바꿈으로
             let normalized = bodyText
                 .replacingOccurrences(of: "\r\n", with: "\n")
-                .replacingOccurrences(of: "\n", with: "\u{2028}")
+                .components(separatedBy: .newlines)
+                .joined(separator: "\u{2028}")
             bubbleContent.append(NSAttributedString(
                 string: normalized,
                 attributes: [
