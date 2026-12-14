@@ -66,3 +66,7 @@ brainstorms/
 /.playwright-mcp/
 /.serena/
 /private-data/
+
+# iOS (project.yml 이 원본, xcodeproj 는 xcodegen 으로 만든다)
+ios/InboxMobile.xcodeproj/
+ios/build/
