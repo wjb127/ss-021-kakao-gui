@@ -95,9 +95,11 @@ final class MobileStoreTests: XCTestCase {
             return (200, self.pageJSON([(chat + "1", 1)], hasMore: false))
         }
         let a = room("A"), b = room("B")
-        async let first: Void = store.loadMessages(room: a)
-        async let second: Void = store.loadMessages(room: b)
-        _ = await (first, second)
+        // A 를 먼저 시작시키고(현재 방이 A 가 될 때까지 양보), 그다음 B 로 바꾼다. 늦게 온 A 응답은 버려져야 한다
+        let first = Task { await store.loadMessages(room: a) }
+        while store.currentRoomID != "A" { await Task.yield() }
+        await store.loadMessages(room: b)
+        await first.value
         XCTAssertEqual(store.currentRoomID, "B")
         XCTAssertEqual(store.entries.map(\.id), ["B1"])
     }
