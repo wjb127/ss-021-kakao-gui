@@ -70,3 +70,6 @@ brainstorms/
 # iOS (project.yml 이 원본, xcodeproj 는 xcodegen 으로 만든다)
 ios/InboxMobile.xcodeproj/
 ios/build/
+
+# iOS 생성 Info.plist (project.yml 의 info.properties 가 원본)
+ios/InboxMobile/Info.plist
