@@ -113,6 +113,9 @@ final class MobileStoreTests: XCTestCase {
             return (200, self.pageJSON([], hasMore: false))
         }
         let store = makeStore()
+        // 대화창이 이 방을 연 상태 (발송 뒤 다시 읽기는 열린 방일 때만 한다)
+        await store.loadMessages(room: r)
+        StubProtocol.requests.removeAll()
         let outcome = await store.send(room: r, text: "가")
         XCTAssertEqual(outcome, .sent)
         XCTAssertFalse(store.sending)
@@ -135,11 +138,30 @@ final class MobileStoreTests: XCTestCase {
         }
         StubProtocol.handler = { _ in (200, self.pageJSON([("m1", 1)], hasMore: false)) }
         let store = makeStore()
-        let outcome = await store.send(room: room(), text: "나")
+        let r = room()
+        await store.loadMessages(room: r)
+        let outcome = await store.send(room: r, text: "나")
         XCTAssertEqual(outcome, .unknown)
         XCTAssertEqual(StubProtocol.requests.last?.httpMethod, "GET")
         XCTAssertEqual(StubProtocol.requests.last?.url?.path, "/api/messages")
         XCTAssertEqual(store.entries.map(\.id), ["m1"])
+    }
+
+    func testSendForOtherRoomDoesNotTouchCurrentRoom() async {
+        StubProtocol.handler = { req in
+            if req.url?.path == "/api/send-message" { return (200, Data(#"{"ok":true}"#.utf8)) }
+            let chat = req.url?.query?.contains("chatId=A") == true ? "A" : "B"
+            return (200, self.pageJSON([(chat + "1", 1)], hasMore: false))
+        }
+        let store = makeStore()
+        // A 에서 보내는 사이 B 로 옮긴 상황을 단순화: B 를 연 상태에서 A 로 보낸다
+        await store.loadMessages(room: room("B"))
+        StubProtocol.requests.removeAll()
+        let outcome = await store.send(room: room("A"), text: "가")
+        XCTAssertEqual(outcome, .sent)
+        XCTAssertEqual(store.currentRoomID, "B")
+        XCTAssertEqual(store.entries.map(\.id), ["B1"])
+        XCTAssertEqual(StubProtocol.requests.map { $0.url?.path }, [MobileStore.sendPath], "다른 방을 다시 읽지 않는다")
     }
 
     func testSendServerRejectionIsFailedWithMessage() async {

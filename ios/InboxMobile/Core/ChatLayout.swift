@@ -2,6 +2,8 @@ import Foundation
 
 struct ChatRow: Identifiable, Equatable {
     let entry: Entry
+    /// rows() 에서 한 번 파싱한 시각. 말풍선이 다시 그려질 때 또 파싱하지 않게 들고 다닌다
+    let date: Date?
     let showDate: Bool
     let showSender: Bool
     let showTime: Bool
@@ -9,26 +11,27 @@ struct ChatRow: Identifiable, Equatable {
 }
 
 enum ChatLayout {
-    private static func minute(_ e: Entry) -> String {
-        e.date.map { DateText.minuteKey.string(from: $0) } ?? String(e.timestamp.prefix(16))
-    }
-    private static func day(_ e: Entry) -> String {
-        e.date.map { DateText.dayKey.string(from: $0) } ?? String(e.timestamp.prefix(10))
-    }
-    private static func sameGroup(_ a: Entry, _ b: Entry) -> Bool {
-        a.is_from_me == b.is_from_me && a.senderDisplay == b.senderDisplay && minute(a) == minute(b)
-    }
-
-    /// entries 는 시간순(오래된 것 먼저)
+    /// entries 는 시간순(오래된 것 먼저). 날짜 파싱·포맷은 entry 마다 한 번만 한다
     static func rows(_ entries: [Entry]) -> [ChatRow] {
-        entries.indices.map { i in
+        let dates = entries.map(\.date)
+        let days = entries.indices.map { i in
+            dates[i].map { DateText.dayKey.string(from: $0) } ?? String(entries[i].timestamp.prefix(10))
+        }
+        let minutes = entries.indices.map { i in
+            dates[i].map { DateText.minuteKey.string(from: $0) } ?? String(entries[i].timestamp.prefix(16))
+        }
+        let senders = entries.map(\.senderDisplay)
+        func sameGroup(_ a: Int, _ b: Int) -> Bool {
+            entries[a].is_from_me == entries[b].is_from_me && senders[a] == senders[b] && minutes[a] == minutes[b]
+        }
+        return entries.indices.map { i in
             let cur = entries[i]
-            let prev = i > 0 ? entries[i - 1] : nil
-            let next = i + 1 < entries.count ? entries[i + 1] : nil
-            let showDate = prev.map { day($0) != day(cur) } ?? true
-            let showSender = !cur.is_from_me && (showDate || prev.map { !sameGroup($0, cur) } ?? true)
-            let showTime = next.map { day($0) != day(cur) || !sameGroup(cur, $0) } ?? true
-            return ChatRow(entry: cur, showDate: showDate, showSender: showSender, showTime: showTime)
+            let hasPrev = i > 0
+            let hasNext = i + 1 < entries.count
+            let showDate = !hasPrev || days[i - 1] != days[i]
+            let showSender = !cur.is_from_me && (showDate || !hasPrev || !sameGroup(i - 1, i))
+            let showTime = !hasNext || days[i + 1] != days[i] || !sameGroup(i, i + 1)
+            return ChatRow(entry: cur, date: dates[i], showDate: showDate, showSender: showSender, showTime: showTime)
         }
     }
 }

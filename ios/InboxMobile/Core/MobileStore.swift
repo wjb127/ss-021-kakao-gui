@@ -34,6 +34,8 @@ final class MobileStore: ObservableObject {
         } catch {
             if (error as? APIError) == .unauthorized {
                 user = nil
+                // 서버에는 닿았으니 예전 연결 오류 문구는 지운다
+                clearIssue()
             } else {
                 // 네트워크 오류로는 로그아웃하지 않는다. 처음 실행이라 user 가 nil 이면 로그인 화면에 오류가 보인다
                 issue = error.localizedDescription
@@ -44,7 +46,7 @@ final class MobileStore: ObservableObject {
     func login(username: String, password: String) async {
         do {
             _ = try await api.data("/api/auth/login", body: ["username": username, "password": password, "rememberMe": true])
-            issue = ""
+            clearIssue()
             await restore()
         } catch {
             issue = error.localizedDescription
@@ -62,8 +64,13 @@ final class MobileStore: ObservableObject {
         rooms = []
         entries = []
         hasMore = false
-        issue = ""
+        clearIssue()
         currentRoomID = nil
+    }
+
+    /// 값이 같아도 @Published 는 화면을 다시 그리므로 비어 있지 않을 때만 비운다
+    private func clearIssue() {
+        if !issue.isEmpty { issue = "" }
     }
 
     private func handle(_ error: Error) {
@@ -81,7 +88,7 @@ final class MobileStore: ObservableObject {
     func loadRooms() async {
         do {
             rooms = try await api.get([Room].self, "/api/chats")
-            issue = ""
+            clearIssue()
         } catch {
             handle(error)
         }
@@ -132,7 +139,7 @@ final class MobileStore: ObservableObject {
             } else {
                 apply(refresh: page)
             }
-            issue = ""
+            clearIssue()
         } catch {
             guard currentRoomID == room.id, !Task.isCancelled else { return }
             handle(error)
@@ -176,19 +183,24 @@ final class MobileStore: ObservableObject {
         defer { sending = false }
         do {
             _ = try await api.data(Self.sendPath, body: Self.sendBody(room: room, text: text), timeout: 75)
-            await loadMessages(room: room)
+            await reloadIfCurrent(room)
             return .sent
         } catch APIError.server(let code, _) where code == 0 || code >= 500 {
             // 5xx·프록시 오류·응답 형식 오류는 서버가 이미 보냈을 수 있다 → 결과 모름
-            await loadMessages(room: room)
+            await reloadIfCurrent(room)
             return .unknown
         } catch let error as APIError {
             handle(error)
             return .failed(error.localizedDescription)
         } catch {
-            await loadMessages(room: room)
+            await reloadIfCurrent(room)
             return .unknown
         }
+    }
+
+    /// 발송이 끝난 뒤 다시 읽기. 그사이 다른 방으로 옮겼으면 그 방 화면을 건드리지 않는다
+    private func reloadIfCurrent(_ room: Room) async {
+        if currentRoomID == room.id { await loadMessages(room: room) }
     }
 
     // MARK: 자동 처리
