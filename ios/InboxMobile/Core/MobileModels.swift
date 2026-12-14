@@ -1,6 +1,6 @@
 import Foundation
 
-struct Room: Decodable, Identifiable, Equatable, Hashable {
+struct Room: Decodable, Identifiable, Hashable {
     let id: String
     let display_name: String
     let category: String?
@@ -8,6 +8,10 @@ struct Room: Decodable, Identifiable, Equatable, Hashable {
     let unread_count: Int
     let last_message_at: String?
     let last_message_preview: String?
+
+    // 15초마다 목록이 갱신돼 안읽음 수가 바뀌어도 NavigationStack 선택이 풀리지 않게 id 로만 비교한다
+    static func == (a: Room, b: Room) -> Bool { a.id == b.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
 
     var name: String {
         display_name.isEmpty || display_name == "(unknown)" ? "(멤버 \(member_count)명)" : display_name
@@ -27,10 +31,11 @@ struct Entry: Decodable, Identifiable, Equatable {
 
     var mediaLabel: String {
         switch type {
+        case "photo", "image", "multi_photo": return "사진"
         case "video": return "동영상"
         case "file": return "파일"
         case "audio": return "음성"
-        default: return "사진"
+        default: return "메시지"
         }
     }
     var bodyText: String { text.isEmpty ? "[\(mediaLabel)]" : MessageText.normalized(text) }
