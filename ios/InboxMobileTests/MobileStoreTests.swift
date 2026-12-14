@@ -148,6 +148,17 @@ final class MobileStoreTests: XCTestCase {
         XCTAssertEqual(StubProtocol.requests.count, 1, "확실히 거절됐으면 다시 읽지 않는다")
     }
 
+    func testSendServer5xxIsUnknown() async {
+        StubProtocol.handler = { req in
+            req.url?.path == "/api/send-message"
+                ? (502, Data("{}".utf8))
+                : (200, self.pageJSON([("m1", 1)], hasMore: false))
+        }
+        let store = makeStore()
+        let outcome = await store.send(room: room(), text: "가")
+        XCTAssertEqual(outcome, .unknown, "5xx 는 서버가 보냈을 수 있어 재시도하면 안 된다")
+    }
+
     func testSendForbiddenKeepsServerMessage() async {
         StubProtocol.handler = { _ in (403, Data(#"{"error":"발송이 꺼져 있어요"}"#.utf8)) }
         let store = makeStore()

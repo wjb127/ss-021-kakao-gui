@@ -178,6 +178,10 @@ final class MobileStore: ObservableObject {
             _ = try await api.data(Self.sendPath, body: Self.sendBody(room: room, text: text), timeout: 75)
             await loadMessages(room: room)
             return .sent
+        } catch APIError.server(let code, _) where code == 0 || code >= 500 {
+            // 5xx·프록시 오류·응답 형식 오류는 서버가 이미 보냈을 수 있다 → 결과 모름
+            await loadMessages(room: room)
+            return .unknown
         } catch let error as APIError {
             handle(error)
             return .failed(error.localizedDescription)
