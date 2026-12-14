@@ -14,15 +14,19 @@ KEY_ID=$(basename "$KEY_FILE" .p8 | sed 's/^AuthKey_//')
 
 # 빌드 번호는 업로드마다 올라가야 한다: 커밋 수를 쓴다
 BUILD=$(git rev-list --count HEAD)
+
+# 같은 이름의 배포 인증서가 여러 개라 이름으로 고르면 프로필과 안 맞는 걸 집는다 → 프로필에 든 인증서 지문을 쓴다
+PROFILE_FILE=$(/usr/bin/grep -alr "$STORE_PROFILE" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles" | head -1)
+SIGN_ID=$(security cms -D -i "$PROFILE_FILE" | python3 -c "import plistlib,sys,hashlib; print(hashlib.sha1(plistlib.loads(sys.stdin.buffer.read())['DeveloperCertificates'][0]).hexdigest().upper())")
 (cd ios && xcodegen generate)
 rm -rf ios/build/InboxMobile.xcarchive ios/build/export
 xcodebuild archive -project ios/InboxMobile.xcodeproj -scheme InboxMobile -configuration Release \
   -destination 'generic/platform=iOS' -archivePath ios/build/InboxMobile.xcarchive \
   CURRENT_PROJECT_VERSION="$BUILD" \
-  CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Apple Distribution" \
+  CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$SIGN_ID" \
   PROVISIONING_PROFILE_SPECIFIER="$STORE_PROFILE"
 
-sed "s/__STORE_PROFILE__/$STORE_PROFILE/" ios/ExportOptions.plist > ios/build/ExportOptions.resolved.plist
+sed -e "s/__STORE_PROFILE__/$STORE_PROFILE/" -e "s/__SIGN_ID__/$SIGN_ID/" ios/ExportOptions.plist > ios/build/ExportOptions.resolved.plist
 xcodebuild -exportArchive -archivePath ios/build/InboxMobile.xcarchive \
   -exportOptionsPlist ios/build/ExportOptions.resolved.plist -exportPath ios/build/export
 
