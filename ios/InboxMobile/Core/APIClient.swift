@@ -3,14 +3,14 @@ import Foundation
 enum APIError: LocalizedError, Equatable {
     case badPath
     case unauthorized
-    case forbidden
+    case forbidden(String)
     case server(Int, String)
 
     var errorDescription: String? {
         switch self {
         case .badPath: return "잘못된 요청 경로"
         case .unauthorized: return "다시 로그인해 주세요."
-        case .forbidden: return "권한이 없어요."
+        case .forbidden(let message): return message
         case .server(_, let message): return message
         }
     }
@@ -56,21 +56,28 @@ final class APIClient {
         }
         let (data, response) = try await session.data(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let serverMessage = (try? JSONDecoder().decode(ServerError.self, from: data))?.error
         switch status {
-        case 200: return data
+        case 200..<300: return data
         case 401: throw APIError.unauthorized
-        case 403: throw APIError.forbidden
-        default:
-            let message = (try? JSONDecoder().decode(ServerError.self, from: data))?.error ?? "연결을 확인해 주세요."
-            throw APIError.server(status, message)
+        case 403: throw APIError.forbidden(serverMessage ?? "권한이 없어요.")
+        default: throw APIError.server(status, serverMessage ?? "연결을 확인해 주세요.")
         }
     }
 
     func get<T: Decodable>(_ type: T.Type, _ path: String) async throws -> T {
-        try JSONDecoder().decode(type, from: await data(path))
+        try decode(type, from: await data(path))
     }
 
     func post<T: Decodable>(_ type: T.Type, _ path: String, body: [String: Any], timeout: TimeInterval = 15) async throws -> T {
-        try JSONDecoder().decode(type, from: await data(path, body: body, timeout: timeout))
+        try decode(type, from: await data(path, body: body, timeout: timeout))
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        do {
+            return try JSONDecoder().decode(type, from: data)
+        } catch {
+            throw APIError.server(0, "응답 형식이 달라요")
+        }
     }
 }
