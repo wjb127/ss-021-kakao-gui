@@ -137,9 +137,8 @@ struct ChatView: View {
             case .failed(let message):
                 sendError = message
             case .unknown:
-                // 서버가 보냈을 수 있으므로 같은 글을 다시 보내지 않게 비운다
-                if draft == text { draft = "" }
-                sendWarning = "보냈는지 확인하지 못했어요. 대화에 안 보이면 다시 써 주세요."
+                // 서버는 확실한 실패도 500 으로 주므로 글은 남긴다. 다시 보내도 확인창을 거친다
+                sendWarning = "보냈는지 확인하지 못했어요. 대화에 보이면 글을 지우고, 안 보이면 다시 보내 주세요."
             }
         }
     }

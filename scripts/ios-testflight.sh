@@ -6,6 +6,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 : "${STORE_PROFILE:?STORE_PROFILE 필요 (배포 프로필 이름)}"
+# 커밋 안 된 코드가 같은 빌드 번호로 올라가지 않게 ios 아래 변경이 있으면 멈춘다
+git diff --quiet HEAD -- ios || { echo "ios 아래 커밋 안 된 변경이 있어요"; exit 1; }
 ISSUER="f8a8b51b-e563-4cc0-a0e7-91f387396c25"
 KEY_FILE=$(ls "$HOME"/.appstoreconnect/private_keys/AuthKey_NWM*.p8 | head -1)
 KEY_ID=$(basename "$KEY_FILE" .p8 | sed 's/^AuthKey_//')

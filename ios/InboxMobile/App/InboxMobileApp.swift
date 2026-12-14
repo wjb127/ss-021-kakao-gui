@@ -5,6 +5,19 @@ struct InboxMobileApp: App {
     @StateObject private var store = MobileStore()
     @Environment(\.scenePhase) private var scenePhase
 
+    init() {
+        #if DEBUG
+        // 시뮬레이터 화면 확인 전용: 서버에서 만든 임시 세션을 환경변수로 받아 쿠키로 넣는다 (Release 빌드엔 없음)
+        if let token = ProcessInfo.processInfo.environment["INBOX_DEBUG_SESSION"], !token.isEmpty,
+           let host = URL(string: APIClient().baseURL)?.host,
+           let cookie = HTTPCookie(properties: [
+               .name: "kakao_team_session", .value: token, .domain: host, .path: "/", .secure: "TRUE",
+           ]) {
+            HTTPCookieStorage.shared.setCookie(cookie)
+        }
+        #endif
+    }
+
     var body: some Scene {
         WindowGroup {
             // Group 은 .task 를 자식마다 붙여 화면이 바뀔 때마다 restore 가 다시 돈다. ZStack 은 한 번만 돈다

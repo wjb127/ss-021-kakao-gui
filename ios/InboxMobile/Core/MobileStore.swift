@@ -49,7 +49,10 @@ final class MobileStore: ObservableObject {
             clearIssue()
             await restore()
         } catch {
-            issue = error.localizedDescription
+            // 로그인 요청의 401 은 세션 만료가 아니라 아이디·비밀번호 오류다
+            issue = (error as? APIError) == .unauthorized
+                ? "아이디 또는 비밀번호를 확인해 주세요."
+                : error.localizedDescription
         }
     }
 
@@ -78,6 +81,8 @@ final class MobileStore: ObservableObject {
             user = nil
             rooms = []
             entries = []
+            hasMore = false
+            currentRoomID = nil
             return
         }
         issue = error.localizedDescription

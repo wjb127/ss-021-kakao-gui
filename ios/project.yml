@@ -28,6 +28,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.seungbeen.inbox-mobile
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic
+        # 아이폰 전용. 아이패드를 켜면 세로 고정 때문에 업로드 검증(ITMS-90474)에서 떨어진다
+        TARGETED_DEVICE_FAMILY: "1"
   InboxMobileTests:
     type: bundle.unit-test
     platform: iOS
