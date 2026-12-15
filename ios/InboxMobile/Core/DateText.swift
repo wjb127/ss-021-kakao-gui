@@ -24,6 +24,8 @@ enum DateText {
     static let minuteKey = formatter("yyyy-MM-dd HH:mm")
     /// 메일 카드 시각 (데스크 MailCardView)
     static let mailWhen = formatter("M월 d일 HH:mm")
+    /// 자동 처리 기록 시각 (데스크 AutoDispatchCard.clock)
+    static let autoLogClock = formatter("M/d HH:mm")
 
     // 같은 시각 문자열을 다시 풀지 않게 결과를 기억한다 (방 1,200여 개 × 갱신마다 ISO 풀기 방지, 데스크 DateParsing 과 같은 방식)
     private static let parseLock = NSLock()

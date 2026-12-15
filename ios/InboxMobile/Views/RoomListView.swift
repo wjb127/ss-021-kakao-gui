@@ -7,6 +7,10 @@ struct RoomListView: View {
     @State private var initializedFilter = false
     /// 거른 방 목록. 조건이나 목록(roomsVersion)이 바뀔 때만 다시 계산한다 (body 마다 거르고 정렬하지 않음)
     @State private var cached = RoomSnapshot()
+    // 새 수동 대화 · 수동 대화 삭제 확인 (데스크 MainWindowView · RoomListView 알림창)
+    @State private var newChatOpen = false
+    @State private var newRoomName = ""
+    @State private var deleteTarget: Room?
 
     private func refreshRooms() {
         cached = RoomSnapshot(token: cached.token &+ 1, rooms: options.apply(store.rooms))
@@ -14,7 +18,7 @@ struct RoomListView: View {
 
     var body: some View {
         let rooms = cached.rooms
-        NavigationStack {
+        NavigationStack(path: $store.inboxPath) {
             VStack(spacing: 0) {
                 if !store.issue.isEmpty { IssueBanner(text: store.issue) }
                 filterHeader
@@ -30,6 +34,7 @@ struct RoomListView: View {
                             category: room.category
                         )
                     }
+                    .contextMenu { roomMenu(room) }
                     .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
                     .listRowBackground(CraftTheme.sidebarBg)
                     .listRowSeparatorTint(CraftTheme.border)
@@ -59,18 +64,38 @@ struct RoomListView: View {
                             .foregroundColor(CraftTheme.textPrimary)
                     }
                 }
+                // 새 수동 대화 (관리자만, 데스크 툴바 + 버튼)
+                if store.isAdmin {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { newChatOpen = true } label: { Image(systemName: "plus") }
+                            .accessibilityLabel("새 대화 추가")
+                    }
+                }
             }
             .toolbarBackground(CraftTheme.titlebarBg, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .navigationDestination(for: Room.self) { ChatView(room: $0) }
-            .task {
-                // 목록 화면이 떠 있는 동안 먼저 한 번 받고, 이후 15초마다 새로 받는다
-                while !Task.isCancelled {
-                    await store.loadRooms()
-                    try? await Task.sleep(for: .seconds(15))
-                    if Task.isCancelled { break }
-                }
+            // 15초 갱신은 하단 탭(MainTabView)이 맡는다. 다른 탭에 있어도 안 읽음 배지가 갱신되게
+        }
+        .alert("새 수동 대화 추가", isPresented: $newChatOpen) {
+            TextField("대화 이름 (예: 크몽 고객)", text: $newRoomName)
+            Button("취소", role: .cancel) { newRoomName = "" }
+            Button("추가") {
+                let name = newRoomName
+                newRoomName = ""
+                Task { await store.createManualChat(name) }
             }
+        }
+        .alert("수동 대화를 삭제할까요?", isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } })) {
+            Button("취소", role: .cancel) { deleteTarget = nil }
+            Button("삭제", role: .destructive) {
+                if let target = deleteTarget {
+                    Task { await store.deleteManualChat(target.id) }
+                }
+                deleteTarget = nil
+            }
+        } message: {
+            Text("\(deleteTarget?.name ?? "") 대화와 메시지가 삭제됩니다.")
         }
         .onAppear {
             if !initializedFilter {
@@ -87,6 +112,30 @@ struct RoomListView: View {
         }
         .onChange(of: options) { _, _ in refreshRooms() }
         .onChange(of: store.roomsVersion) { _, _ in refreshRooms() }
+    }
+
+    // MARK: 방 길게 누르기 메뉴 (데스크 우클릭 메뉴: 분류 변경 · 진행 단계 이동 · 수동 대화 삭제, 관리자만)
+
+    @ViewBuilder
+    private func roomMenu(_ room: Room) -> some View {
+        if store.isAdmin {
+            Menu("분류 변경") {
+                Button("고객") { Task { await store.setCategory(room.id, category: "client") } }
+                Button("잡담") { Task { await store.setCategory(room.id, category: "casual") } }
+                Button("봇") { Task { await store.setCategory(room.id, category: "bot") } }
+                Divider()
+                Button("분류 해제") { Task { await store.setCategory(room.id, category: nil) } }
+            }
+            Menu("진행 단계 이동") {
+                ForEach(Stage.allCases, id: \.self) { st in
+                    Button(st.title) { Task { await store.moveStage(room, to: st) } }
+                }
+            }
+            if room.id.hasPrefix("manual_") {
+                Divider()
+                Button("수동 대화 삭제", role: .destructive) { deleteTarget = room }
+            }
+        }
     }
 
     // MARK: 필터 머리 (데스크 사이드바 머리와 같은 순서: 분류 탭 → 검색 → 채널·단계·안 읽음)

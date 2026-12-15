@@ -10,7 +10,8 @@ struct ChatView: View {
     @State private var confirmSend = false
     @State private var sendError = ""
     @State private var sendWarning = ""
-    @State private var showAuto = false
+    /// 정보 시트 (데스크 오른쪽 패널: 자동 처리 · 할 일 · 메모)
+    @State private var showInfo = false
     /// store.entries 가 바뀔 때만 다시 계산한다 (body 마다 날짜 파싱 방지)
     @State private var rows: [ChatRow] = []
     /// 맨 아래 표식이 보이는지. 위로 올려 읽는 중이면 새 메시지가 와도 끌어내리지 않는다
@@ -87,10 +88,8 @@ struct ChatView: View {
         .toolbar {
             ToolbarItem(placement: .principal) { header }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if store.isAdmin {
-                    Button { showAuto = true } label: { Image(systemName: "bolt.horizontal.circle") }
-                        .accessibilityLabel("자동 처리")
-                }
+                // 데스크 오른쪽 패널처럼 누구나 본다. 바꾸는 동작만 관리자
+                Button("정보") { showInfo = true }
                 headerMenu
             }
         }
@@ -99,13 +98,23 @@ struct ChatView: View {
         // 대화창에서는 작성창 자리를 위해 하단 탭을 숨긴다
         .toolbar(.hidden, for: .tabBar)
         .environmentObject(presenter)
-        .sheet(isPresented: $showAuto) { AutoDispatchSheet(room: room) }
+        .sheet(isPresented: $showInfo) {
+            InspectorSheet(room: room, store: store) { messageId in
+                // 시트가 닫힌 뒤 이동한다 ('원문 보기')
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(300))
+                    jump(to: messageId)
+                }
+            }
+        }
         .fullScreenCover(item: $presenter.gallery) { item in
             PhotoGalleryView(item: item).environmentObject(store)
         }
         .task {
             // 방 전환 시 목록 비우기·늦게 온 다른 방 응답 버리기는 store 가 맡는다
             await store.loadMessages(room: room)
+            // 보드·할 일·검색 탭에서 고른 메시지로 이동 (첫 메시지를 받은 뒤에)
+            if let messageId = store.takeJump(for: room.id) { jump(to: messageId) }
             // 대화창이 떠 있는 동안 5초마다 새 메시지를 받는다 (이전 메시지·발송 중에는 그 회차를 건너뜀)
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
@@ -115,6 +124,12 @@ struct ChatView: View {
             }
         }
         .onDisappear { searchTask?.cancel() }
+        // 이미 열린 이 방으로 다른 탭에서 메시지 이동이 온 경우
+        .onChange(of: store.jumpRequest) { _, request in
+            guard let request, request.roomId == room.id, store.currentRoomID == room.id,
+                  let messageId = store.takeJump(for: room.id) else { return }
+            jump(to: messageId)
+        }
         .confirmationDialog("이 방에 카톡으로 보낼까요?", isPresented: $confirmSend, titleVisibility: .visible) {
             Button("보내기", role: .destructive) { send() }
             Button("취소", role: .cancel) {}

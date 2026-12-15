@@ -115,6 +115,7 @@ final class MobileStore: ObservableObject {
         clearIssue()
         currentRoomID = nil
         stopSyncPoll()
+        resetNavigation()
         // 고객 사진·파일이 기기에 남지 않게 첨부 캐시도 지운다
         attachments.clearAll()
     }
@@ -134,6 +135,7 @@ final class MobileStore: ObservableObject {
             syncPending = false
             currentRoomID = nil
             stopSyncPoll()
+            resetNavigation()
             attachments.clearAll()
             return
         }
@@ -427,27 +429,156 @@ final class MobileStore: ObservableObject {
         if currentRoomID == room.id { await loadMessages(room: room) }
     }
 
-    // MARK: 자동 처리
+    // MARK: 탭 사이 이동 (보드·할 일·검색 → 인박스 대화창)
 
-    func autoState(room: Room) async -> AutoState? {
-        let path = "/api/auto-dispatch?" + Self.query([URLQueryItem(name: "chatId", value: room.id)])
+    @Published var selectedTab: MainTab = .inbox
+    /// 인박스 NavigationStack 경로
+    @Published var inboxPath: [Room] = []
+    /// 다른 탭에서 고른 메시지. 대화창이 첫 메시지를 받은 뒤 쓰고 비운다
+    @Published var jumpRequest: JumpRequest?
+    private var jumpNonce = 0
+
+    /// 방을 인박스 탭 대화창으로 연다. 목록에 없으면 한 번 새로 받아 보고, 그래도 없으면 알린다
+    func openRoom(_ chatId: String, messageId: String? = nil) async {
+        var room = rooms.first { $0.id == chatId }
+        if room == nil {
+            await loadRooms()
+            room = rooms.first { $0.id == chatId }
+        }
+        guard let room else {
+            showToast("대화방을 찾지 못했습니다", style: .error)
+            return
+        }
+        if let messageId {
+            jumpNonce += 1
+            jumpRequest = JumpRequest(roomId: room.id, messageId: messageId, nonce: jumpNonce)
+        }
+        if inboxPath.last?.id != room.id || inboxPath.count != 1 { inboxPath = [room] }
+        selectedTab = .inbox
+    }
+
+    /// 이 방에 온 이동 요청을 꺼낸다 (한 번만)
+    func takeJump(for roomId: String) -> String? {
+        guard let request = jumpRequest, request.roomId == roomId else { return nil }
+        jumpRequest = nil
+        return request.messageId
+    }
+
+    private func resetNavigation() {
+        inboxPath = []
+        jumpRequest = nil
+        selectedTab = .inbox
+    }
+
+    /// 로그인 만료는 로그아웃 처리 후 다시 던진다
+    private func call<T>(_ op: () async throws -> T) async throws -> T {
         do {
-            return try await api.get(AutoState.self, path)
+            return try await op()
         } catch {
-            handle(error)
-            return nil
+            if (error as? APIError) == .unauthorized { handle(error) }
+            throw error
         }
     }
 
-    func updateAuto(room: Room, _ change: [String: Any]) async -> AutoState? {
-        var body = change
-        body["chatId"] = room.id
-        body["roomName"] = room.name
+    // MARK: 분류 · 단계 · 수동 대화 (데스크 InboxStore setCategory · move · createManualChat · deleteManualChat)
+
+    func setCategory(_ roomId: String, category: String?) async {
         do {
-            return try await api.post(AutoState.self, "/api/auto-dispatch", body: body, timeout: 30)
+            _ = try await call { try await api.data(WorkPaths.categorizePath, body: WorkPaths.categorizeBody(chatId: roomId, category: category)) }
+            await loadRooms()
+            showToast(category == nil ? "분류 해제됨" : "분류 변경됨")
         } catch {
-            handle(error)
-            return nil
+            if (error as? APIError) != .unauthorized { showToast(error.localizedDescription, style: .error) }
         }
+    }
+
+    /// 단계 이동. order 가 있으면 같은 단계 안 순서도 바꾼다. 실패(다른 변경 409 등)는 목록을 다시 받은 뒤 오류 띠로 (데스크와 같음)
+    func moveStage(_ room: Room, to stage: Stage, order: [Room]? = nil) async {
+        // 목록이 그사이 갱신됐으면 최신 revision 으로 보낸다
+        let current = rooms.first { $0.id == room.id } ?? room
+        do {
+            _ = try await call { try await api.data(WorkPaths.boardPath, body: BoardOrder.body(room: current, stage: stage, order: order?.map { $0.id == current.id ? current : $0 })) }
+            await loadRooms()
+        } catch {
+            guard (error as? APIError) != .unauthorized else { return }
+            let message = error.localizedDescription
+            await loadRooms()
+            issue = message
+        }
+    }
+
+    func createManualChat(_ displayName: String) async {
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        struct Created: Decodable { let id: String? }
+        do {
+            let created = try await call { try await api.post(Created.self, WorkPaths.manualChatPath, body: ["displayName": trimmed]) }
+            await loadRooms()
+            if let id = created.id { await openRoom(id) }
+            showToast("새 대화를 만들었습니다")
+        } catch {
+            if (error as? APIError) != .unauthorized { issue = error.localizedDescription }
+        }
+    }
+
+    func deleteManualChat(_ roomId: String) async {
+        guard roomId.hasPrefix("manual_") else { return }
+        do {
+            _ = try await call { try await api.data(WorkPaths.manualChatPath, body: ["chatId": roomId], method: "DELETE") }
+            inboxPath.removeAll { $0.id == roomId }
+            await loadRooms()
+            showToast("수동 대화를 삭제했습니다")
+        } catch {
+            if (error as? APIError) != .unauthorized { showToast(error.localizedDescription, style: .error) }
+        }
+    }
+
+    // MARK: 정보 패널 · 할 일 · 검색 (데스크 InspectorView · TasksView · GlobalSearchModal)
+
+    func loadWork(chatId: String) async throws -> WorkResponse {
+        try await call { try await api.get(WorkResponse.self, WorkPaths.work(chatId: chatId)) }
+    }
+
+    /// 저장하고 서버가 돌려준 최신 할 일(새 revision)을 돌려준다. 다른 변경이 있으면 409 오류 문구가 그대로 던져진다
+    func saveWork(chatId: String, work: ChatWork) async throws -> ChatWork {
+        try await call { try await api.post(WorkResponse.self, WorkPaths.workPath, body: WorkPaths.workBody(chatId: chatId, work: work)) }.work
+    }
+
+    func loadMemo(chatId: String) async throws -> String {
+        try await call { try await api.get(MemoResponse.self, WorkPaths.memo(chatId: chatId)) }.content ?? ""
+    }
+
+    func saveMemo(chatId: String, content: String) async throws {
+        _ = try await call { try await api.data(WorkPaths.memoPath, body: ["chatId": chatId, "content": content]) }
+    }
+
+    func loadTasks() async throws -> TasksResponse {
+        try await call { try await api.get(TasksResponse.self, "/api/tasks") }
+    }
+
+    func globalSearch(_ query: String) async throws -> GlobalSearchResponse {
+        try await call { try await api.get(GlobalSearchResponse.self, WorkPaths.globalSearch(query: query)) }
+    }
+
+    /// 원문 연결 검색: 이 방 메시지만
+    func searchMessages(chatId: String, query: String) async throws -> [SearchHit] {
+        try await call { try await api.get(ChatSearchResponse.self, ChatPaths.search(query: query, chatId: chatId)) }.messages
+    }
+
+    // MARK: 자동 처리 (데스크 AutoDispatchCard)
+
+    func autoState(room: Room) async throws -> AutoState {
+        try await call { try await api.get(AutoState.self, WorkPaths.auto(chatId: room.id)) }
+    }
+
+    func updateAuto(room: Room, _ change: [String: Any]) async throws -> AutoState {
+        let body = WorkPaths.autoBody(chatId: room.id, change: change, roomName: room.name)
+        return try await call { try await api.post(AutoState.self, WorkPaths.autoPath, body: body, timeout: 60) }
+    }
+
+    /// 프로젝트 세션에 붙여 넣을 매핑 요청 프롬프트
+    func mappingPrompt(room: Room) async throws -> String {
+        struct PromptResponse: Decodable { let prompt: String }
+        return try await call { try await api.get(PromptResponse.self, WorkPaths.mappingPrompt(chatId: room.id, name: room.name)) }.prompt
     }
 }

@@ -50,7 +50,7 @@ final class MobileStoreTests: XCTestCase {
     func testAutoStateEncodesPlusInChatId() async {
         StubProtocol.handler = { _ in (200, Data(#"{"enabled":false,"deploy":false,"master":false,"projectPaths":[]}"#.utf8)) }
         let store = makeStore()
-        _ = await store.autoState(room: room("a+b c"))
+        _ = try? await store.autoState(room: room("a+b c"))
         let url = StubProtocol.lastRequest?.url?.absoluteString ?? ""
         XCTAssertTrue(url.contains("chatId=a%2Bb%20c"), url)
     }

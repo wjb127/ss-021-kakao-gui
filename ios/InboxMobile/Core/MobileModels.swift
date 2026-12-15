@@ -298,7 +298,26 @@ struct AutoState: Decodable, Equatable {
     let replyOnly: Bool?
     let master: Bool
     let projectPaths: [String]
+    /// 대기열·세션·최근 기록. 모양이 어긋나도 토글 상태는 읽히게 따로 관대하게 읽는다
+    var status: AutoStatus? = nil
     let actionResult: ActionResult?
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled, deploy, replyOnly, master, projectPaths, status, actionResult
+    }
+}
+
+extension AutoState {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decode(Bool.self, forKey: .enabled)
+        deploy = try c.decode(Bool.self, forKey: .deploy)
+        replyOnly = try c.decodeIfPresent(Bool.self, forKey: .replyOnly)
+        master = try c.decode(Bool.self, forKey: .master)
+        projectPaths = try c.decode([String].self, forKey: .projectPaths)
+        status = try? c.decodeIfPresent(AutoStatus.self, forKey: .status)
+        actionResult = try c.decodeIfPresent(ActionResult.self, forKey: .actionResult)
+    }
 }
 
 struct ServerError: Decodable {
