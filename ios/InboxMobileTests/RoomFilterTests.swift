@@ -59,3 +59,12 @@ final class RoomFilterTests: XCTestCase {
         XCTAssertEqual(RoomFilterOptions.unreadText(100), "99+")
     }
 }
+
+final class RoomSnapshotTests: XCTestCase {
+    func testSnapshotComparesByTokenNotRoomIds() {
+        let a = Room(id: "1", display_name: "가", category: nil, member_count: 1, unread_count: 0, last_message_at: nil, last_message_preview: nil)
+        let b = Room(id: "1", display_name: "가", category: nil, member_count: 1, unread_count: 9, last_message_at: nil, last_message_preview: nil)
+        XCTAssertEqual([a], [b], "Room 은 id 로만 같다")
+        XCTAssertNotEqual(RoomSnapshot(token: 1, rooms: [a]), RoomSnapshot(token: 2, rooms: [b]))
+    }
+}

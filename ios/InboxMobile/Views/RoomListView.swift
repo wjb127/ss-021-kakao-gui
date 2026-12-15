@@ -6,14 +6,14 @@ struct RoomListView: View {
     @State private var options = RoomFilterOptions()
     @State private var initializedFilter = false
     /// 거른 방 목록. 조건이나 목록(roomsVersion)이 바뀔 때만 다시 계산한다 (body 마다 거르고 정렬하지 않음)
-    @State private var cachedRooms: [Room] = []
+    @State private var cached = RoomSnapshot()
 
     private func refreshRooms() {
-        cachedRooms = options.apply(store.rooms)
+        cached = RoomSnapshot(token: cached.token &+ 1, rooms: options.apply(store.rooms))
     }
 
     var body: some View {
-        let rooms = cachedRooms
+        let rooms = cached.rooms
         NavigationStack {
             VStack(spacing: 0) {
                 if !store.issue.isEmpty { IssueBanner(text: store.issue) }
@@ -44,6 +44,7 @@ struct RoomListView: View {
                             .foregroundColor(CraftTheme.textMuted)
                     }
                 }
+                .scrollDismissesKeyboard(.immediately)
                 .refreshable { await store.loadRooms() }
             }
             .background(CraftTheme.sidebarBg)
@@ -271,4 +272,12 @@ private struct RoomRow: View {
         }
         .padding(.vertical, 9)
     }
+}
+
+/// 거른 방 목록 꾸러미. Room == 는 id 만 비교해서 배열을 그대로 두면 안읽음·시간·단계만 바뀐 갱신을
+/// SwiftUI 가 "같은 값"으로 보고 버릴 수 있다 → 다시 계산할 때마다 올리는 token 으로만 비교한다
+struct RoomSnapshot: Equatable {
+    var token = 0
+    var rooms: [Room] = []
+    static func == (a: RoomSnapshot, b: RoomSnapshot) -> Bool { a.token == b.token }
 }

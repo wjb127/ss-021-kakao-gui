@@ -90,6 +90,8 @@ final class MobileStore: ObservableObject {
             rooms = []
             entries = []
             hasMore = false
+            totalMessages = 0
+            syncPending = false
             currentRoomID = nil
             return
         }
