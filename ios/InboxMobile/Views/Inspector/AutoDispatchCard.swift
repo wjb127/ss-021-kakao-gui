@@ -12,6 +12,8 @@ struct AutoDispatchCard: View {
     @State private var mappingCopied = ""
     @State private var actionNote = ""
     @State private var now = Date()
+    /// 누른 값을 응답 전까지 먼저 보여준다 (토글이 되돌아갔다 켜지는 깜빡임 방지). 응답이 오면 비운다
+    @State private var pending: [String: Bool] = [:]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -20,6 +22,7 @@ struct AutoDispatchCard: View {
                 .foregroundColor(CraftTheme.textSecondary)
 
             toggleRow(
+                key: "enabled",
                 title: "자동 처리",
                 hint: "새 메시지를 2분 모아 프로젝트 세션에 /st (없으면 새 세션 /km)",
                 isOn: state?.enabled ?? false,
@@ -27,6 +30,7 @@ struct AutoDispatchCard: View {
             ) { value in Task { await update(["enabled": value]) } }
 
             toggleRow(
+                key: "deploy",
                 title: "자동배포",
                 hint: "끄면 빌드까지만 하고 배포는 세션에서 내가 승인",
                 isOn: state?.deploy ?? false,
@@ -34,6 +38,7 @@ struct AutoDispatchCard: View {
             ) { value in Task { await update(["deploy": value]) } }
 
             toggleRow(
+                key: "replyOnly",
                 title: "응대문구만",
                 hint: "구현·커밋·배포 없이 /kr 로 응대문구와 할 일만 (켜면 자동배포는 꺼짐)",
                 isOn: state?.replyOnly ?? false,
@@ -136,7 +141,7 @@ struct AutoDispatchCard: View {
         return CraftTheme.badgeAmberText
     }
 
-    private func toggleRow(title: String, hint: String, isOn: Bool, disabled: Bool, onChange: @escaping (Bool) -> Void) -> some View {
+    private func toggleRow(key: String, title: String, hint: String, isOn: Bool, disabled: Bool, onChange: @escaping (Bool) -> Void) -> some View {
         HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
@@ -148,7 +153,10 @@ struct AutoDispatchCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 4)
-            Toggle("", isOn: Binding(get: { isOn }, set: { onChange($0) }))
+            Toggle("", isOn: Binding(get: { pending[key] ?? isOn }, set: { next in
+                pending[key] = next
+                onChange(next)
+            }))
                 .labelsHidden()
                 .disabled(disabled)
         }
@@ -189,7 +197,10 @@ struct AutoDispatchCard: View {
 
     private func update(_ change: [String: Any]) async {
         busy = true
-        defer { busy = false }
+        defer {
+            busy = false
+            pending = [:]
+        }
         do {
             let next = try await store.updateAuto(room: room, change)
             state = next

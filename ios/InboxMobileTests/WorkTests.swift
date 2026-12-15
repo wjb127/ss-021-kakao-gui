@@ -138,6 +138,21 @@ final class WorkTests: XCTestCase {
         XCTAssertEqual(requests("/api/memo").count, 1)
     }
 
+    func testMemoAutosaverFlushFinishesAfterRelease() async throws {
+        StubProtocol.handler = { _ in (200, Data(#"{"ok":true}"#.utf8)) }
+        let store = makeStore()
+        do {
+            // 시트가 닫히며 저장기가 풀려도 마지막 입력은 저장돼야 한다
+            let saver = MemoAutosaver { try await store.saveMemo(chatId: $0, content: $1) }
+            saver.delay = .seconds(30)
+            saver.loaded("")
+            saver.changed(chatId: "c1", text: "가")
+            saver.flush()
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(requests("/api/memo").count, 1)
+    }
+
     func testMemoAutosaverFailureLabel() async throws {
         StubProtocol.handler = { _ in (500, Data(#"{"error":"가"}"#.utf8)) }
         let store = makeStore()
@@ -181,19 +196,32 @@ final class WorkTests: XCTestCase {
         let other = room("X", stage: "progress", position: 1)
         let all = [c, other, a, b]
         // C 를 B 위로
-        let up = try XCTUnwrap(BoardOrder.order(all: all, moving: c, stage: .new, target: b, after: false))
+        let up = try XCTUnwrap(BoardOrder.order(all: all, admin: true, moving: c, stage: .new, target: b, after: false))
         XCTAssertEqual(up.map(\.id), ["A", "C", "B"])
         // A 를 B 아래로
-        let down = try XCTUnwrap(BoardOrder.order(all: all, moving: a, stage: .new, target: b, after: true))
+        let down = try XCTUnwrap(BoardOrder.order(all: all, admin: true, moving: a, stage: .new, target: b, after: true))
         XCTAssertEqual(down.map(\.id), ["B", "A", "C"])
         // 다른 단계 카드는 대상이 될 수 없다
-        XCTAssertNil(BoardOrder.order(all: all, moving: a, stage: .new, target: other, after: false))
+        XCTAssertNil(BoardOrder.order(all: all, admin: true, moving: a, stage: .new, target: other, after: false))
 
         let body = BoardOrder.body(room: c, stage: .new, order: up)
         XCTAssertEqual(body["revision"] as? Int, 7)
         let order = try XCTUnwrap(body["order"] as? [[String: Any]])
         XCTAssertEqual(order.map { $0["id"] as? String }, ["A", "C", "B"])
         XCTAssertEqual(order.map { $0["revision"] as? Int }, [0, 7, 2])
+    }
+
+    func testBoardOrderLeavesOutRoomsNotOnBoard() throws {
+        let a = room("A", position: 1), b = room("B", position: 2)
+        // 관리자 보드에 안 보이는 잡담 방 · 단계 없는(=응대필요로 읽히는) 미분류 방
+        let casual = room("Z", position: 0, category: "casual")
+        let bare = Room(id: "Y", display_name: "나", category: nil, member_count: 2, unread_count: 0,
+                        last_message_at: nil, last_message_preview: nil)
+        let order = try XCTUnwrap(BoardOrder.order(all: [casual, a, bare, b], admin: true, moving: b, stage: .new, target: a, after: false))
+        XCTAssertEqual(order.map(\.id), ["B", "A"], "보드 밖 방은 순서에 넣지 않는다")
+        // 팀원 보드는 볼 수 있는 방 전부라 섞인다 (데스크와 같은 보드 범위)
+        let member = try XCTUnwrap(BoardOrder.order(all: [casual, a, b], admin: false, moving: b, stage: .new, target: a, after: false))
+        XCTAssertEqual(Set(member.map(\.id)), ["Z", "A", "B"])
     }
 
     func testBoardColumnSortsByPositionThenRecentAndFiltersClient() {
@@ -211,7 +239,7 @@ final class WorkTests: XCTestCase {
         }
         let store = makeStore()
         let a = room("A", revision: 1, position: 1), b = room("B", revision: 2, position: 2)
-        let order = try XCTUnwrap(BoardOrder.order(all: [a, b], moving: b, stage: .new, target: a, after: false))
+        let order = try XCTUnwrap(BoardOrder.order(all: [a, b], admin: true, moving: b, stage: .new, target: a, after: false))
         await store.moveStage(b, to: .new, order: order)
         let body = try XCTUnwrap(StubProtocol.bodyJSON(try XCTUnwrap(requests("/api/board").first)))
         XCTAssertEqual(body["revision"] as? Int, 2)

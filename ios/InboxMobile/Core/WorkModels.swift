@@ -176,9 +176,11 @@ enum BoardOrder {
         boardRooms(rooms, admin: admin).filter { $0.stageEnum == stage }
     }
 
-    /// 같은 단계의 다른 카드 사이에 moving 을 target 앞(또는 뒤)에 끼운 단계 전체 순서. target 이 그 단계에 없으면 nil
-    static func order(all rooms: [Room], moving: Room, stage: Stage, target: Room, after: Bool) -> [Room]? {
-        var order = sorted(rooms.filter { $0.id != moving.id && $0.stageEnum == stage })
+    /// 같은 단계의 다른 카드 사이에 moving 을 target 앞(또는 뒤)에 끼운 그 단계 보드 카드 순서. target 이 그 단계에 없으면 nil.
+    /// 보드에 안 보이는 방(관리자의 잡담·미분류 방)은 넣지 않는다. 단계가 없는 방은 '응대필요'로 읽혀 수백 개가 섞이면
+    /// 서버 상한(1,000)을 넘거나 보드와 무관한 방 순서까지 바뀐다. 서버는 일부만 보내도 받는다
+    static func order(all rooms: [Room], admin: Bool, moving: Room, stage: Stage, target: Room, after: Bool) -> [Room]? {
+        var order = boardRooms(rooms, admin: admin).filter { $0.id != moving.id && $0.stageEnum == stage }
         guard let index = order.firstIndex(where: { $0.id == target.id }) else { return nil }
         order.insert(moving, at: after ? index + 1 : index)
         return order

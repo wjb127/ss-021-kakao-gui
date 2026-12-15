@@ -231,7 +231,7 @@ private struct BoardCard: View {
     private func reorder(target: Room, after: Bool) {
         let all = store.rooms
         let moving = all.first { $0.id == room.id } ?? room
-        guard let order = BoardOrder.order(all: all, moving: moving, stage: stage, target: target, after: after) else { return }
+        guard let order = BoardOrder.order(all: all, admin: store.isAdmin, moving: moving, stage: stage, target: target, after: after) else { return }
         Task { await store.moveStage(moving, to: stage, order: order) }
     }
 

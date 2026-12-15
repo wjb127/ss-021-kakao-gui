@@ -43,7 +43,8 @@ final class MemoAutosaver: ObservableObject {
     func flush() {
         guard pending != nil else { return }
         task?.cancel()
-        task = Task { [weak self] in await self?.commit() }
+        // 시트가 닫혀 이 객체가 풀려도 저장은 끝까지 가게 강하게 잡는다
+        task = Task { await self.commit() }
     }
 
     private func commit() async {
