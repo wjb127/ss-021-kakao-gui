@@ -75,6 +75,8 @@ final class MobileStore: ObservableObject {
         } catch {
             if (error as? APIError) == .unauthorized {
                 user = nil
+                // 만료된 세션으로 켠 경우에도 고객 사진이 기기에 남지 않게 첨부 캐시를 지운다
+                attachments.clearAll()
                 // 서버에는 닿았으니 예전 연결 오류 문구는 지운다
                 clearIssue()
             } else {

@@ -330,8 +330,10 @@ struct MailComposerBar: View {
     @State private var preview: MailPreview?
     @State private var previewError = ""
     @State private var draft = ""
-    /// 보내기를 누른 순간의 글. 확인창 문구와 실제 발송은 이것만 쓴다
+    /// 보내기를 누른 순간의 글과 답장 대상. 확인창 문구와 실제 발송은 이것만 쓴다
+    /// (확인창이 떠 있는 동안 5초 갱신으로 미리보기가 바뀌어도 확인한 메일에만 답장한다)
     @State private var pendingText = ""
+    @State private var pendingPreview: MailPreview?
     @State private var confirming = false
     @State private var sendError = ""
     @State private var sendWarning = ""
@@ -378,6 +380,7 @@ struct MailComposerBar: View {
                     .disabled(store.sending || preview == nil)
                 Button(store.sending ? "보내는 중" : "보내기") {
                     pendingText = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    pendingPreview = preview
                     confirming = true
                 }
                 .buttonStyle(CraftPrimaryButtonStyle(compact: true))
@@ -394,8 +397,8 @@ struct MailComposerBar: View {
             Button("취소", role: .cancel) {}
             Button("보내기") { send() }
         } message: {
-            if let preview {
-                Text("보내는 계정: \(preview.accountLabel) (\(preview.from))\n받는 사람: \(preview.to)\n제목: \(preview.subject)\n\n\(ChatView.preview(pendingText))")
+            if let target = pendingPreview {
+                Text("보내는 계정: \(target.accountLabel) (\(target.from))\n받는 사람: \(target.to)\n제목: \(target.subject)\n\n\(ChatView.preview(pendingText))")
             }
         }
     }
@@ -410,15 +413,15 @@ struct MailComposerBar: View {
         }
     }
 
-    /// 확인창의 "보내기" 에서만 호출된다. 확인창에 보인 미리보기의 답장 대상으로 보낸다
+    /// 확인창의 "보내기" 에서만 호출된다. 확인창에 보인 답장 대상(pendingPreview)으로 보낸다
     private func send() {
-        guard let preview, !pendingText.isEmpty else { return }
+        guard let target = pendingPreview, !pendingText.isEmpty else { return }
         let text = pendingText
         let original = draft
         sendError = ""
         sendWarning = ""
         Task {
-            switch await store.sendMail(room: room, text: text, replyToMessageId: preview.messageId) {
+            switch await store.sendMail(room: room, text: text, replyToMessageId: target.messageId) {
             case .sent:
                 // 발송 중에 새로 쓴 글은 지우지 않는다
                 if draft == original { draft = "" }

@@ -99,7 +99,7 @@ final class AttachmentLoader {
     private func fetch(chatId: String, entry: Entry, index: Int) async throws -> URL? {
         let path = ChatPaths.attachment(chatId: chatId, messageId: entry.id, index: index)
         do {
-            return try await save(api.response(path, timeout: 180), chatId: chatId, entry: entry, index: index)
+            return try await save(api.download(path, timeout: 180), chatId: chatId, entry: entry, index: index)
         } catch APIError.server(404, _) {
             // 두 번째 장부터의 404 는 '끝'으로 본다 (받기를 다시 시키면 무한 반복)
             if index > 0 { return nil }
@@ -107,29 +107,35 @@ final class AttachmentLoader {
             let media = try await download(chatId: chatId, messageId: entry.id)
             if media.partial == true { throw APIError.server(0, "일부만 받았어요 · 다시 받기를 눌러 주세요") }
             do {
-                return try await save(api.response(path, timeout: 180), chatId: chatId, entry: entry, index: index)
+                return try await save(api.download(path, timeout: 180), chatId: chatId, entry: entry, index: index)
             } catch APIError.server(404, _) {
                 return nil
             }
         }
     }
 
-    private func save(_ result: (data: Data, http: HTTPURLResponse?), chatId: String, entry: Entry, index: Int) async throws -> URL {
+    /// 받은 임시 파일을 캐시 폴더로 옮긴다 (본문 전체를 메모리에 올리지 않는다)
+    private func save(_ result: (file: URL, http: HTTPURLResponse?), chatId: String, entry: Entry, index: Int) async throws -> URL {
+        let head = (try? FileHandle(forReadingFrom: result.file)).flatMap { handle -> Data? in
+            defer { try? handle.close() }
+            return try? handle.read(upToCount: 12)
+        } ?? Data()
         let name = Self.fileName(
             disposition: result.http?.value(forHTTPHeaderField: "Content-Disposition"),
             fallback: expectedCount(entry) > 1 || index > 0 ? "\(entry.id)_\(index + 1)" : entry.mediaTitle,
-            data: result.data
+            data: head
         )
         let folder = messageFolder(chatId: chatId, messageId: entry.id).appendingPathComponent(String(index), isDirectory: true)
         let target = folder.appendingPathComponent(name)
-        let data = result.data
+        let source = result.file
         let root = directory
         let limit = diskLimit
         try await Task.detached(priority: .userInitiated) {
             let fm = FileManager.default
+            defer { try? fm.removeItem(at: source) }
             if fm.fileExists(atPath: folder.path) { try fm.removeItem(at: folder) }
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-            try data.write(to: target, options: .atomic)
+            try fm.moveItem(at: source, to: target)
             Self.trim(root: root, limit: limit)
         }.value
         return target

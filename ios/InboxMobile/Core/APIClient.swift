@@ -47,7 +47,37 @@ final class APIClient {
         try await response(path, body: body, method: method, timeout: timeout).data
     }
 
-    /// data 와 같지만 응답 헤더도 돌려준다 (첨부 파일 이름은 Content-Disposition 에 있다)
+    /// GET 을 메모리 대신 임시 파일로 받는다 (동영상·큰 파일). 파일 이름은 응답 헤더 Content-Disposition 에 있다.
+    /// 돌려준 임시 파일은 부른 쪽이 옮기거나 지운다
+    func download(_ path: String, timeout: TimeInterval = 15) async throws -> (file: URL, http: HTTPURLResponse?) {
+        guard let url = URL(string: baseURL + path) else { throw APIError.badPath }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = timeout
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        let (temp, response) = try await session.download(for: req)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if (200..<300).contains(status) {
+            // 시스템 임시 파일은 언제 지워질지 몰라 바로 내 임시 위치로 옮긴다
+            let kept = FileManager.default.temporaryDirectory.appendingPathComponent("dl-\(UUID().uuidString)")
+            try FileManager.default.moveItem(at: temp, to: kept)
+            return (kept, response as? HTTPURLResponse)
+        }
+        // 오류 응답은 작은 JSON 이라 읽어서 data() 와 같은 오류로 바꾼다
+        let data = (try? Data(contentsOf: temp)) ?? Data()
+        try? FileManager.default.removeItem(at: temp)
+        throw Self.error(status: status, data: data)
+    }
+
+    private static func error(status: Int, data: Data) -> APIError {
+        let serverMessage = (try? JSONDecoder().decode(ServerError.self, from: data))?.error
+        switch status {
+        case 401: return .unauthorized
+        case 403: return .forbidden(serverMessage ?? "권한이 없어요.")
+        default: return .server(status, serverMessage ?? "연결을 확인해 주세요.")
+        }
+    }
+
+    /// data 와 같지만 응답 헤더도 돌려준다
     func response(
         _ path: String,
         body: [String: Any]? = nil,
@@ -66,13 +96,8 @@ final class APIClient {
         }
         let (data, response) = try await session.data(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        let serverMessage = (try? JSONDecoder().decode(ServerError.self, from: data))?.error
-        switch status {
-        case 200..<300: return (data, response as? HTTPURLResponse)
-        case 401: throw APIError.unauthorized
-        case 403: throw APIError.forbidden(serverMessage ?? "권한이 없어요.")
-        default: throw APIError.server(status, serverMessage ?? "연결을 확인해 주세요.")
-        }
+        guard (200..<300).contains(status) else { throw Self.error(status: status, data: data) }
+        return (data, response as? HTTPURLResponse)
     }
 
     func get<T: Decodable>(_ type: T.Type, _ path: String) async throws -> T {

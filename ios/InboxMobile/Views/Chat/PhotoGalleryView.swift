@@ -32,6 +32,10 @@ struct PhotoGalleryView: View {
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
             .ignoresSafeArea(edges: .bottom)
+            // 큰 사진은 지금 장과 양옆만 메모리에 둔다 (여러 장 묶음을 넘겨도 메모리가 쌓이지 않게)
+            .onChange(of: index) { _, now in
+                for key in images.keys where abs(key - now) > 1 { images[key] = nil }
+            }
             topBar
         }
         .deskToastHost(bottomPadding: 40)
@@ -58,7 +62,10 @@ struct PhotoGalleryView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task { await load(i) }
+        // 지금 장과 양옆에 들어올 때 읽는다 (멀어져서 비운 장도 돌아오면 다시 읽음)
+        .task(id: abs(i - index) <= 1) {
+            if abs(i - index) <= 1 { await load(i) }
+        }
     }
 
     private var topBar: some View {

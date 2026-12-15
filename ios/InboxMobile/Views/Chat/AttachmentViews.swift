@@ -79,8 +79,10 @@ enum MediaActions {
             let urls = await fetchFiles(store: store, chatId: chatId, entry: entry)
             guard !urls.isEmpty else { return }
             var images: [UIImage] = []
+            // 여러 장은 한꺼번에 메모리에 올라가므로 작게 푼다
+            let side = urls.count > 1 ? 1600 : AttachmentLoader.fullPixel
             for url in urls {
-                if let image = await loader.fullImage(url) { images.append(image) }
+                if let image = await AttachmentLoader.decode(url, maxPixel: side) { images.append(image) }
             }
             if images.isEmpty {
                 store.showToast("사진을 복사하지 못했어요", style: .error)

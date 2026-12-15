@@ -176,6 +176,26 @@ struct ChatView: View {
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
             .background(CraftTheme.chatBg)
+            .overlay(alignment: .bottomTrailing) {
+                // 최신 메시지로 이동 (데스크 ScrollToBottomButton: 강조도 지운다). 아이폰은 맨 아래가 아닐 때만 보인다
+                if !atBottom && !rows.isEmpty {
+                    Button {
+                        highlightedId = nil
+                        pendingJump = nil
+                        withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                    } label: {
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(CraftTheme.textPrimary)
+                            .frame(width: 36, height: 36)
+                            .background(CraftTheme.surfaceElevated, in: Circle())
+                            .overlay(Circle().stroke(CraftTheme.borderStrong, lineWidth: 1))
+                            .shadow(color: CraftTheme.cardShadow, radius: 4, y: 2)
+                    }
+                    .accessibilityLabel("최신 메시지로 이동")
+                    .padding(14)
+                }
+            }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { feedWidth = $0 }
             // 다른 방 entries 로 rows 를 채우지 않는다 (방 전환 직후 이전 방 메시지가 비치지 않게)
             .onChange(of: store.entries, initial: true) { _, e in
@@ -191,6 +211,8 @@ struct ChatView: View {
             // 인용·검색 결과로 이동: 앞뒤 메시지를 합친 뒤 행이 갱신되면 그 메시지를 가운데로
             .onChange(of: rows) { _, _ in scrollToPendingJump(proxy) }
             .onChange(of: jumpNonce) { _, _ in scrollToPendingJump(proxy) }
+            // 텍스트 모드에서 고른 이동을 말풍선으로 돌아왔을 때 마저 한다 (남아 있으면 자동 스크롤이 막힌다)
+            .onAppear { scrollToPendingJump(proxy) }
         }
     }
 
@@ -242,7 +264,16 @@ struct ChatView: View {
             }
             Section {
                 Button {
-                    if searchOpen { closeSearch() } else { searchOpen = true; searchFocused = true }
+                    if searchOpen {
+                        closeSearch()
+                    } else {
+                        searchOpen = true
+                        // 검색칸이 그려진 뒤에 포커스를 준다
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(150))
+                            searchFocused = true
+                        }
+                    }
                 } label: {
                     Label(searchOpen ? "대화 내 검색 닫기" : "대화 내 검색", systemImage: "magnifyingglass")
                 }
@@ -366,7 +397,8 @@ struct ChatView: View {
             let ok = await store.loadAround(room: room, messageId: messageId)
             if ok {
                 highlightedId = messageId
-                pendingJump = messageId
+                // 메일 방은 MailFeedView 가 jumpNonce 로 스크롤한다
+                if room.channel != .mail { pendingJump = messageId }
                 jumpNonce += 1
             } else {
                 store.showToast("원본 메시지를 찾지 못했습니다", style: .error)
