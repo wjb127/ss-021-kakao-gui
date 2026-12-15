@@ -3,6 +3,14 @@ import Foundation
 /// 발송 결과. unknown 은 서버가 보냈는지 알 수 없는 경우라 화면에서 재시도 대신 대화를 확인하게 한다
 enum SendOutcome: Equatable { case sent, failed(String), unknown }
 
+/// 하단 토스트 종류 (데스크 ToastStyle)
+enum ToastStyle: Equatable { case success, error, loading, info }
+
+struct ToastState: Equatable {
+    let message: String
+    let style: ToastStyle
+}
+
 @MainActor
 final class MobileStore: ObservableObject {
     static let sendPath = "/api/send-message"
@@ -23,9 +31,36 @@ final class MobileStore: ObservableObject {
     @Published private(set) var loadingOlder = false
     @Published private(set) var sending = false
     @Published var issue = ""
+    /// 하단 토스트 (복사·다운로드 진행/완료/실패)
+    @Published private(set) var toast: ToastState?
+    /// 첨부 받기·캐시
+    let attachments: AttachmentLoader
+    /// 동기화 대기 다시 읽기 간격 (데스크 2초, 테스트는 짧게)
+    var syncPollInterval: Duration = .seconds(2)
 
-    init(api: APIClient = APIClient()) {
+    init(api: APIClient = APIClient(), attachments: AttachmentLoader? = nil) {
         self.api = api
+        self.attachments = attachments ?? AttachmentLoader(api: api)
+    }
+
+    // MARK: 토스트 (데스크 showToast 와 같은 표시 시간)
+
+    private var toastTask: Task<Void, Never>?
+
+    func showToast(_ message: String, style: ToastStyle = .success) {
+        toastTask?.cancel()
+        toast = ToastState(message: message, style: style)
+        // 진행 중 알림은 결과 알림이 덮을 때까지 남긴다 (최대 60초)
+        let millis: UInt64 = style == .loading ? 60_000 : (style == .error ? 3_500 : 2_200)
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: millis * 1_000_000)
+            if !Task.isCancelled { self?.toast = nil }
+        }
+    }
+
+    func hideToast() {
+        toastTask?.cancel()
+        toast = nil
     }
 
     var isAdmin: Bool { user?.role == "admin" }
@@ -77,6 +112,9 @@ final class MobileStore: ObservableObject {
         syncPending = false
         clearIssue()
         currentRoomID = nil
+        stopSyncPoll()
+        // 고객 사진·파일이 기기에 남지 않게 첨부 캐시도 지운다
+        attachments.clearAll()
     }
 
     /// 값이 같아도 @Published 는 화면을 다시 그리므로 비어 있지 않을 때만 비운다
@@ -93,6 +131,8 @@ final class MobileStore: ObservableObject {
             totalMessages = 0
             syncPending = false
             currentRoomID = nil
+            stopSyncPoll()
+            attachments.clearAll()
             return
         }
         issue = error.localizedDescription
@@ -110,7 +150,7 @@ final class MobileStore: ObservableObject {
         }
     }
 
-    static func messagesPath(room: Room, before: Entry?, limit: Int) -> String {
+    static func messagesPath(room: Room, before: Entry?, limit: Int, sync: Bool = true) -> String {
         var items = [
             URLQueryItem(name: "paginated", value: "1"),
             URLQueryItem(name: "limit", value: String(limit)),
@@ -121,19 +161,16 @@ final class MobileStore: ObservableObject {
             items.append(URLQueryItem(name: "beforeTimestamp", value: before.timestamp))
             items.append(URLQueryItem(name: "beforeId", value: before.id))
         }
+        // 동기화 대기 다시 읽기는 서버에 새 동기화를 시키지 않는다 (데스크 sync=0, 맨 끝)
+        if !sync { items.append(URLQueryItem(name: "sync", value: "0")) }
         return "/api/messages?" + query(items)
     }
 
-    private static func query(_ items: [URLQueryItem]) -> String {
-        var parts = URLComponents()
-        parts.queryItems = items
-        // URLComponents 는 '+' 를 그대로 두므로 직접 바꾼다 (서버에서 공백으로 풀리지 않게)
-        return (parts.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
-    }
+    static func query(_ items: [URLQueryItem]) -> String { ChatPaths.query(items) }
 
     /// 처음 열기·새로고침: 최근 100개. older=true: 맨 위 메시지 이전 300개를 앞에 붙인다.
     /// 새로고침은 이미 불러온 더 오래된 메시지를 지우지 않고 새 페이지를 뒤에 합친다
-    func loadMessages(room: Room, older: Bool = false) async {
+    func loadMessages(room: Room, older: Bool = false, sync: Bool = true) async {
         if older {
             guard !loadingOlder else { return }
             loadingOlder = true
@@ -143,10 +180,11 @@ final class MobileStore: ObservableObject {
             hasMore = false
             totalMessages = 0
             syncPending = false
+            stopSyncPoll()
         }
         defer { if older { loadingOlder = false } }
         do {
-            let path = Self.messagesPath(room: room, before: older ? entries.first : nil, limit: older ? 300 : 100)
+            let path = Self.messagesPath(room: room, before: older ? entries.first : nil, limit: older ? 300 : 100, sync: sync)
             let page = try await api.get(MessagePage.self, path)
             guard currentRoomID == room.id, !Task.isCancelled else { return }
             if older {
@@ -161,6 +199,7 @@ final class MobileStore: ObservableObject {
             if totalMessages != total { totalMessages = total }
             let pending = page.syncPending ?? false
             if syncPending != pending { syncPending = pending }
+            if !older { scheduleSyncPoll(room) }
             clearIssue()
         } catch {
             guard currentRoomID == room.id, !Task.isCancelled else { return }
@@ -194,6 +233,128 @@ final class MobileStore: ObservableObject {
         if hasMore != more { hasMore = more }
     }
 
+    // MARK: 동기화 대기 (데스크 scheduleSyncPoll)
+    // 서버가 카카오 원본 동기화를 아직 하는 중이면(syncPending) 2초마다 sync=0 으로 다시 읽어 결과를 받는다. 최대 30회
+
+    private var syncPollTask: Task<Void, Never>?
+    private var syncPollRoom: String?
+    private(set) var syncPollCount = 0
+
+    private func scheduleSyncPoll(_ room: Room) {
+        guard syncPending else { stopSyncPoll(); return }
+        if syncPollRoom != room.id { syncPollRoom = room.id; syncPollCount = 0 }
+        syncPollCount += 1
+        guard syncPollCount <= 30 else { syncPending = false; return }
+        syncPollTask?.cancel()
+        let interval = syncPollInterval
+        syncPollTask = Task { [weak self] in
+            try? await Task.sleep(for: interval)
+            guard !Task.isCancelled, let self, self.currentRoomID == room.id else { return }
+            await self.loadMessages(room: room, sync: false)
+        }
+    }
+
+    private func stopSyncPoll() {
+        syncPollTask?.cancel()
+        syncPollTask = nil
+        syncPollRoom = nil
+        syncPollCount = 0
+    }
+
+    // MARK: 특정 메시지로 이동 (인용·검색 결과, 데스크 loadAround)
+
+    /// 화면에 없으면 앞뒤 60개를 받아 합친다. 찾았으면 true
+    func loadAround(room: Room, messageId: String) async -> Bool {
+        if entries.contains(where: { $0.id == messageId }) { return true }
+        struct ContextResp: Decodable { let messages: [Entry] }
+        do {
+            let resp = try await api.get(ContextResp.self, ChatPaths.around(chatId: room.id, messageId: messageId))
+            guard currentRoomID == room.id else { return false }
+            var merged: [String: Entry] = [:]
+            for e in entries { merged[e.id] = e }
+            for e in resp.messages { merged[e.id] = e }
+            // 떨어진 구간을 합치므로 여기서만 시간순으로 다시 줄 세운다 (데스크와 같음)
+            let sorted = merged.values.sorted { ($0.timestamp, $0.id) < ($1.timestamp, $1.id) }
+            if sorted != entries { entries = sorted }
+            if totalMessages < entries.count { totalMessages = entries.count }
+            return entries.contains(where: { $0.id == messageId })
+        } catch {
+            if (error as? APIError) == .unauthorized { handle(error) } else { showToast(error.localizedDescription, style: .error) }
+            return false
+        }
+    }
+
+    // MARK: 대화 내 검색 · 복사 (데스크 runInChatSearch · copyMessages)
+
+    /// 결과는 시간순 (데스크와 같음)
+    func searchInChat(room: Room, query: String) async throws -> (hits: [SearchHit], error: String?) {
+        let resp = try await api.get(ChatSearchResponse.self, ChatPaths.search(query: query, chatId: room.id))
+        return (resp.messages.sorted { ($0.timestamp, $0.id) < ($1.timestamp, $1.id) }, resp.error)
+    }
+
+    /// 복사할 글과 건수. 없으면 nil. 그사이 방을 옮겼으면 CancellationError
+    func exportText(room: Room, all: Bool, days: Int) async throws -> (text: String, count: Int)? {
+        let result = try await api.get(ExportResponse.self, ChatPaths.export(chatId: room.id, all: all, days: days))
+        guard currentRoomID == room.id else { throw CancellationError() }
+        return ChatText.export(loaded: entries, result: result)
+    }
+
+    // MARK: 첨부
+
+    /// 전체다운로드 대상: 아직 안 받은 첨부(문자 첨부는 다운로드 폴더로 아직 안 옮긴 것 포함), 최신부터 최대 20개 (데스크와 같음)
+    static func bulkDownloadTargets(_ entries: [Entry]) -> [Entry] {
+        Array(downloadableEntries(entries).prefix(20))
+    }
+
+    static func downloadableEntries(_ entries: [Entry]) -> [Entry] {
+        entries
+            .filter { $0.hasMedia && ((!$0.isDownloaded && $0.hasDownloadUrl) || $0.smsNeedsDownload) }
+            .sorted { $0.timestamp > $1.timestamp }
+    }
+
+    /// 받기가 끝난 첨부를 '다운로드됨'으로 표시 (다음 갱신 때 서버 값으로 다시 맞춰진다)
+    func updateAttachmentPath(roomId: String, messageId: String, path: String?) {
+        guard currentRoomID == roomId, let path, !path.isEmpty,
+              let index = entries.firstIndex(where: { $0.id == messageId }),
+              entries[index].localFilePath != path else { return }
+        entries[index].localFilePath = path
+    }
+
+    /// 방을 열 때 최근 사진을 조용히 받는다 (데스크 autoDownloadRecentPhotos). 이미 도는 중이면 그대로 둔다
+    private var autoPhotoTask: Task<Void, Never>?
+    private var autoPhotoRoom: String?
+    private var autoTried: Set<String> = []
+
+    /// 최근 30개 중 아직 안 받은 사진 (이미 시도한 것은 뺀다)
+    func pendingRecentPhotos() -> [Entry] {
+        Array(entries.suffix(30)).filter {
+            $0.isPhoto && !$0.isDownloaded && $0.hasDownloadUrl && !autoTried.contains($0.id)
+        }
+    }
+
+    func startAutoPhotoDownload(room: Room) {
+        if autoPhotoTask != nil && autoPhotoRoom == room.id { return }
+        guard !pendingRecentPhotos().isEmpty else { return }
+        autoPhotoTask?.cancel()
+        autoPhotoRoom = room.id
+        autoPhotoTask = Task { [weak self] in
+            await self?.runAutoPhotoDownload(room: room)
+            self?.autoPhotoTask = nil
+            self?.autoPhotoRoom = nil
+        }
+    }
+
+    private func runAutoPhotoDownload(room: Room) async {
+        // 최신 사진부터. 받는 동안 목록이 갱신돼도 매번 다시 골라 이어간다
+        while let entry = pendingRecentPhotos().last {
+            guard !Task.isCancelled, currentRoomID == room.id, user != nil else { return }
+            autoTried.insert(entry.id)
+            guard let media = try? await attachments.download(chatId: room.id, messageId: entry.id, timeout: 60),
+                  media.partial != true else { continue }
+            updateAttachmentPath(roomId: room.id, messageId: entry.id, path: media.path)
+        }
+    }
+
     // MARK: 발송 (서버가 send_enabled 와 confirmed 를 둘 다 확인한다. 화면에서 확인창을 거친 뒤에만 부른다)
 
     static func sendBody(room: Room, text: String) -> [String: Any] {
@@ -211,6 +372,43 @@ final class MobileStore: ObservableObject {
             return .sent
         } catch APIError.server(let code, _) where code == 0 || code >= 500 {
             // 5xx·프록시 오류·응답 형식 오류는 서버가 이미 보냈을 수 있다 → 결과 모름
+            await reloadIfCurrent(room)
+            return .unknown
+        } catch let error as APIError {
+            handle(error)
+            return .failed(error.localizedDescription)
+        } catch {
+            await reloadIfCurrent(room)
+            return .unknown
+        }
+    }
+
+    // MARK: 메일 방 (데스크 MailFeedView·MailComposerBar)
+
+    func mailItems(room: Room) async -> [MailItem]? {
+        try? await api.get(MailListResponse.self, ChatPaths.mailList(chatId: room.id)).items
+    }
+
+    func mailPreview(room: Room, replyTo: String?) async throws -> MailPreview {
+        try await api.get(MailPreview.self, ChatPaths.mailPreview(chatId: room.id, replyTo: replyTo))
+    }
+
+    func mailHTML(room: Room, messageId: String, images: Bool) async throws -> String {
+        let data = try await api.data(ChatPaths.mailHTML(chatId: room.id, messageId: messageId, images: images), timeout: 30)
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// 메일 답장. 확인창의 "보내기" 에서만 부른다. 결과 판정은 카톡 발송과 같다 (응답을 못 받으면 결과 모름, 자동 재시도 없음)
+    func sendMail(room: Room, text: String, replyToMessageId: String) async -> SendOutcome {
+        guard !sending else { return .failed("발송 중이에요.") }
+        sending = true
+        defer { sending = false }
+        let body = ChatPaths.mailReplyBody(chatId: room.id, text: text, replyToMessageId: replyToMessageId)
+        do {
+            _ = try await api.data(ChatPaths.mailPath, body: body, timeout: 60)
+            await reloadIfCurrent(room)
+            return .sent
+        } catch APIError.server(let code, _) where code == 0 || code >= 500 {
             await reloadIfCurrent(room)
             return .unknown
         } catch let error as APIError {

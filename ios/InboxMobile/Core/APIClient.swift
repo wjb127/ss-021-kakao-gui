@@ -44,6 +44,16 @@ final class APIClient {
         method: String = "POST",
         timeout: TimeInterval = 15
     ) async throws -> Data {
+        try await response(path, body: body, method: method, timeout: timeout).data
+    }
+
+    /// data 와 같지만 응답 헤더도 돌려준다 (첨부 파일 이름은 Content-Disposition 에 있다)
+    func response(
+        _ path: String,
+        body: [String: Any]? = nil,
+        method: String = "POST",
+        timeout: TimeInterval = 15
+    ) async throws -> (data: Data, http: HTTPURLResponse?) {
         guard let url = URL(string: baseURL + path) else { throw APIError.badPath }
         var req = URLRequest(url: url)
         req.timeoutInterval = timeout
@@ -58,7 +68,7 @@ final class APIClient {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let serverMessage = (try? JSONDecoder().decode(ServerError.self, from: data))?.error
         switch status {
-        case 200..<300: return data
+        case 200..<300: return (data, response as? HTTPURLResponse)
         case 401: throw APIError.unauthorized
         case 403: throw APIError.forbidden(serverMessage ?? "권한이 없어요.")
         default: throw APIError.server(status, serverMessage ?? "연결을 확인해 주세요.")

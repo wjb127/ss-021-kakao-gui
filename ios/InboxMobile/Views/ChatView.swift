@@ -17,15 +17,136 @@ struct ChatView: View {
     @State private var atBottom = true
     /// 대화창 너비. 말풍선 최대 너비(약 75%)를 행마다 재지 않고 여기서 한 번 잰다
     @State private var feedWidth: CGFloat = 390
+    /// 사진·파일이 있는 메시지 (entries 가 바뀔 때만 다시 고른다)
+    @State private var mediaEntries: [Entry] = []
+
+    // 첨부 화면 (사진 크게 보기)
+    @StateObject private var presenter = MediaPresenter()
+    @State private var bulkDownloading = false
+    @State private var bulkProgressText = ""
+
+    // 텍스트 모드 · 복사 (데스크 ChatPaneView)
+    @State private var textMode = false
+    @AppStorage("mobile.copyDays") private var copyDays = 2
+    @State private var copyBusy = false
+    @State private var showDaysPrompt = false
+    @State private var daysText = ""
+
+    // 대화 내 검색 · 메시지로 이동
+    @State private var searchOpen = false
+    @State private var searchQuery = ""
+    @State private var searchHits: [SearchHit] = []
+    @State private var searchIndex = 0
+    @State private var searchLoading = false
+    @State private var searchError = ""
+    @State private var searchTask: Task<Void, Never>?
+    @FocusState private var searchFocused: Bool
+    @State private var highlightedId: String?
+    /// 이동할 메시지. 행(rows)이 갱신된 뒤에 스크롤한다
+    @State private var pendingJump: String?
+    @State private var jumpNonce = 0
+
+    // 메일 방 답장 대상
+    @State private var mailReplyTo: String?
 
     var body: some View {
+        Group {
+            if textMode {
+                PlainTextFeedView(chatId: room.id, entries: store.currentRoomID == room.id ? store.entries : []) {
+                    textMode = false
+                }
+            } else if room.channel == .mail {
+                // 메일 방은 말풍선 대신 메일 카드
+                MailFeedView(
+                    room: room,
+                    entries: store.currentRoomID == room.id ? store.entries : [],
+                    highlightedId: highlightedId,
+                    replyTo: $mailReplyTo,
+                    jumpNonce: jumpNonce
+                )
+            } else {
+                bubbleFeed
+            }
+        }
+        .onChange(of: store.entries, initial: true) { _, e in
+            mediaEntries = store.currentRoomID == room.id ? e.filter(\.hasMedia) : []
+            // 방을 열 때 최근 사진을 조용히 받아 말풍선에 바로 그린다 (말풍선 화면에서만, 데스크와 같음)
+            if !textMode && room.channel != .mail && store.currentRoomID == room.id {
+                store.startAutoPhotoDownload(room: room)
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                if !store.issue.isEmpty { IssueBanner(text: store.issue) }
+                if searchOpen { searchBar }
+            }
+        }
+        .safeAreaInset(edge: .bottom) { bottomBar }
+        .navigationTitle(room.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) { header }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if store.isAdmin {
+                    Button { showAuto = true } label: { Image(systemName: "bolt.horizontal.circle") }
+                        .accessibilityLabel("자동 처리")
+                }
+                headerMenu
+            }
+        }
+        .toolbarBackground(CraftTheme.chatBg, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        // 대화창에서는 작성창 자리를 위해 하단 탭을 숨긴다
+        .toolbar(.hidden, for: .tabBar)
+        .environmentObject(presenter)
+        .sheet(isPresented: $showAuto) { AutoDispatchSheet(room: room) }
+        .fullScreenCover(item: $presenter.gallery) { item in
+            PhotoGalleryView(item: item).environmentObject(store)
+        }
+        .task {
+            // 방 전환 시 목록 비우기·늦게 온 다른 방 응답 버리기는 store 가 맡는다
+            await store.loadMessages(room: room)
+            // 대화창이 떠 있는 동안 5초마다 새 메시지를 받는다 (이전 메시지·발송 중에는 그 회차를 건너뜀)
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                if Task.isCancelled { break }
+                if store.loadingOlder || store.sending { continue }
+                await store.loadMessages(room: room)
+            }
+        }
+        .onDisappear { searchTask?.cancel() }
+        .confirmationDialog("이 방에 카톡으로 보낼까요?", isPresented: $confirmSend, titleVisibility: .visible) {
+            Button("보내기", role: .destructive) { send() }
+            Button("취소", role: .cancel) {}
+        } message: {
+            Text(Self.preview(pendingText))
+        }
+        .alert("복사할 일수", isPresented: $showDaysPrompt) {
+            TextField("1~3650", text: $daysText)
+                .keyboardType(.numberPad)
+            Button("취소", role: .cancel) {}
+            Button("복사") {
+                if let n = Int(daysText.filter(\.isNumber).prefix(4)), (1...3650).contains(n) {
+                    copyDays = n
+                    Task { await copyMessages(all: false) }
+                } else {
+                    store.showToast("복사 일수는 1~3650 사이의 정수로 입력해 주세요.", style: .error)
+                }
+            }
+        } message: {
+            Text("최근 며칠치 대화를 복사할까요?")
+        }
+    }
+
+    /// 말풍선 대화 (이전 대화 더 불러오기 · 인용·검색 이동 · 첨부)
+    private var bubbleFeed: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
                     // 방을 옮긴 직후 첫 프레임에 이전 방 메시지가 보이지 않게, 이 방이 현재 방일 때만 그린다
                     if store.currentRoomID == room.id {
                         if store.hasMore {
-                            Button(store.loadingOlder ? "불러오는 중" : "이전 메시지 더 보기") {
+                            Button(store.loadingOlder ? "불러오는 중" : "이전 대화 300개 더 불러오기") {
                                 Task { await store.loadMessages(room: room, older: true) }
                             }
                             .buttonStyle(CraftSecondaryButtonStyle(compact: true))
@@ -33,7 +154,14 @@ struct ChatView: View {
                             .disabled(store.loadingOlder)
                         }
                         ForEach(rows) { row in
-                            BubbleRow(row: row, maxBubbleWidth: max(220, feedWidth * 0.75)).id(row.id)
+                            BubbleRow(
+                                row: row,
+                                chatId: room.id,
+                                maxBubbleWidth: max(220, feedWidth * 0.75),
+                                highlighted: highlightedId == row.id,
+                                onJump: jump(to:)
+                            )
+                            .id(row.id)
                         }
                     }
                     Color.clear
@@ -55,48 +183,248 @@ struct ChatView: View {
             }
             // rows 가 갱신된 뒤에 스크롤해야 새 행 id 가 화면에 있다
             .onChange(of: rows.last?.id) { _, last in
-                guard let last, !store.loadingOlder else { return }
+                guard let last, !store.loadingOlder, pendingJump == nil else { return }
                 if atBottom || rows.last?.entry.is_from_me == true {
                     proxy.scrollTo(last, anchor: .bottom)
                 }
             }
+            // 인용·검색 결과로 이동: 앞뒤 메시지를 합친 뒤 행이 갱신되면 그 메시지를 가운데로
+            .onChange(of: rows) { _, _ in scrollToPendingJump(proxy) }
+            .onChange(of: jumpNonce) { _, _ in scrollToPendingJump(proxy) }
         }
-        .safeAreaInset(edge: .top) {
-            if !store.issue.isEmpty { IssueBanner(text: store.issue) }
-        }
-        .safeAreaInset(edge: .bottom) { bottomBar }
-        .navigationTitle(room.name)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) { header }
-            if store.isAdmin {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showAuto = true } label: { Image(systemName: "bolt.horizontal.circle") }
-                        .accessibilityLabel("자동 처리")
+    }
+
+    private func scrollToPendingJump(_ proxy: ScrollViewProxy) {
+        guard let target = pendingJump, rows.contains(where: { $0.id == target }) else { return }
+        pendingJump = nil
+        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(target, anchor: .center) }
+    }
+
+    // MARK: 머리 메뉴 (데스크 대화창 머리 버튼 묶음: 전체다운로드 · 텍스트/말풍선 · N일 복사 · 전체복사 · 대화 내 검색 · 새로고침)
+
+    private var bulkTargets: [Entry] { MobileStore.bulkDownloadTargets(mediaEntries) }
+
+    private var headerMenu: some View {
+        Menu {
+            if !bulkTargets.isEmpty || bulkDownloading {
+                Button {
+                    Task { await downloadAllAttachments() }
+                } label: {
+                    Label(bulkDownloading ? bulkProgressText : "전체다운로드 (\(bulkTargets.count))", systemImage: "arrow.down.circle.fill")
+                }
+                .disabled(bulkDownloading)
+            }
+            Button {
+                textMode.toggle()
+            } label: {
+                Label(textMode ? "말풍선" : "텍스트", systemImage: textMode ? "bubble.left.and.bubble.right" : "doc.text")
+            }
+            Section {
+                Button {
+                    Task { await copyMessages(all: false) }
+                } label: {
+                    Label("최근 \(copyDays)일 복사", systemImage: "doc.on.doc")
+                }
+                .disabled(copyBusy)
+                Button {
+                    daysText = String(copyDays)
+                    showDaysPrompt = true
+                } label: {
+                    Label("복사 일수 바꾸기…", systemImage: "calendar")
+                }
+                .disabled(copyBusy)
+                Button {
+                    Task { await copyMessages(all: true) }
+                } label: {
+                    Label("전체복사", systemImage: "doc.on.doc.fill")
+                }
+                .disabled(copyBusy)
+            }
+            Section {
+                Button {
+                    if searchOpen { closeSearch() } else { searchOpen = true; searchFocused = true }
+                } label: {
+                    Label(searchOpen ? "대화 내 검색 닫기" : "대화 내 검색", systemImage: "magnifyingglass")
+                }
+                Button {
+                    Task { await store.loadMessages(room: room) }
+                } label: {
+                    Label("새로고침", systemImage: "arrow.clockwise")
                 }
             }
+        } label: {
+            Image(systemName: "ellipsis.circle")
         }
-        .toolbarBackground(CraftTheme.chatBg, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
-        // 대화창에서는 작성창 자리를 위해 하단 탭을 숨긴다
-        .toolbar(.hidden, for: .tabBar)
-        .sheet(isPresented: $showAuto) { AutoDispatchSheet(room: room) }
-        .task {
-            // 방 전환 시 목록 비우기·늦게 온 다른 방 응답 버리기는 store 가 맡는다
-            await store.loadMessages(room: room)
-            // 대화창이 떠 있는 동안 5초마다 새 메시지를 받는다 (이전 메시지·발송 중에는 그 회차를 건너뜀)
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(5))
-                if Task.isCancelled { break }
-                if store.loadingOlder || store.sending { continue }
-                await store.loadMessages(room: room)
+        .accessibilityLabel("대화 메뉴")
+    }
+
+    // MARK: 대화 내 검색 (데스크 inChatSearchBar: 200ms 뒤 검색, 결과는 시간순, 처음엔 가장 최근 결과)
+
+    private var searchBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 13))
+                .foregroundColor(CraftTheme.textMuted)
+            TextField("현재 대화 내용 검색…", text: $searchQuery)
+                .font(.system(size: 14))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .focused($searchFocused)
+                .onSubmit { moveSearch(1) }
+                .onChange(of: searchQuery) { _, q in runSearch(q) }
+            if searchLoading {
+                ProgressView().controlSize(.small)
+            } else {
+                Text(searchHits.isEmpty ? "0 / 0" : "\(searchIndex + 1) / \(searchHits.count)")
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundColor(CraftTheme.textSecondary)
+            }
+            Button("↑") { moveSearch(-1) }
+                .buttonStyle(CraftSecondaryButtonStyle(compact: true))
+                .disabled(searchHits.isEmpty)
+                .accessibilityLabel("이전 결과")
+            Button("↓") { moveSearch(1) }
+                .buttonStyle(CraftSecondaryButtonStyle(compact: true))
+                .disabled(searchHits.isEmpty)
+                .accessibilityLabel("다음 결과")
+            Button("✕") { closeSearch() }
+                .buttonStyle(CraftSecondaryButtonStyle(compact: true))
+                .accessibilityLabel("검색 닫기")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(CraftTheme.titlebarBg)
+        .overlay(alignment: .bottomLeading) {
+            if !searchError.isEmpty {
+                Text(searchError)
+                    .font(.system(size: 11))
+                    .foregroundColor(CraftTheme.badgeRed)
+                    .padding(.horizontal, 12)
+                    .offset(y: 14)
             }
         }
-        .confirmationDialog("이 방에 카톡으로 보낼까요?", isPresented: $confirmSend, titleVisibility: .visible) {
-            Button("보내기", role: .destructive) { send() }
-            Button("취소", role: .cancel) {}
-        } message: {
-            Text(Self.preview(pendingText))
+        .overlay(alignment: .bottom) { Rectangle().fill(CraftTheme.border).frame(height: 1) }
+    }
+
+    private func closeSearch() {
+        searchTask?.cancel()
+        searchOpen = false
+        searchFocused = false
+        searchQuery = ""
+        searchHits = []
+        searchIndex = 0
+        searchError = ""
+        searchLoading = false
+        highlightedId = nil
+    }
+
+    private func runSearch(_ query: String) {
+        searchTask?.cancel()
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            searchHits = []
+            searchIndex = 0
+            searchError = ""
+            searchLoading = false
+            highlightedId = nil
+            return
+        }
+        searchLoading = true
+        searchError = ""
+        searchTask = Task {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            if Task.isCancelled { return }
+            do {
+                let result = try await store.searchInChat(room: room, query: trimmed)
+                if Task.isCancelled { return }
+                searchHits = result.hits
+                searchIndex = max(0, result.hits.count - 1)
+                searchError = result.error ?? ""
+                if let hit = activeHit { jump(to: hit.id) }
+            } catch {
+                if !Task.isCancelled { searchError = error.localizedDescription }
+            }
+            if !Task.isCancelled { searchLoading = false }
+        }
+    }
+
+    private var activeHit: SearchHit? {
+        guard searchHits.indices.contains(searchIndex) else { return nil }
+        return searchHits[searchIndex]
+    }
+
+    private func moveSearch(_ delta: Int) {
+        guard !searchHits.isEmpty else { return }
+        searchIndex = (searchIndex + delta + searchHits.count) % searchHits.count
+        if let hit = activeHit { jump(to: hit.id) }
+    }
+
+    /// 인용(↪)·검색 결과로 이동. 화면에 없으면 앞뒤 60개를 받아 합친다 (데스크 jumpToMessage)
+    private func jump(to messageId: String) {
+        Task {
+            let ok = await store.loadAround(room: room, messageId: messageId)
+            if ok {
+                highlightedId = messageId
+                pendingJump = messageId
+                jumpNonce += 1
+            } else {
+                store.showToast("원본 메시지를 찾지 못했습니다", style: .error)
+            }
+        }
+    }
+
+    // MARK: 복사 · 전체다운로드 (데스크 copyMessages · downloadAllAttachments 와 같은 문구)
+
+    private func copyMessages(all: Bool) async {
+        guard !copyBusy else { return }
+        copyBusy = true
+        defer { copyBusy = false }
+        let days = copyDays
+        store.showToast(all ? "전체 대화 복사 중…" : "최근 \(days)일 대화 복사 중…", style: .loading)
+        do {
+            guard let out = try await store.exportText(room: room, all: all, days: days) else {
+                store.showToast("복사할 대화가 없습니다", style: .info)
+                return
+            }
+            UIPasteboard.general.string = out.text
+            store.showToast(all ? "전체 대화 \(out.count)건 복사 완료" : "최근 \(days)일 대화 \(out.count)건 복사 완료")
+        } catch is CancellationError {
+            store.hideToast()
+        } catch {
+            store.showToast(error.localizedDescription, style: .error)
+        }
+    }
+
+    private func downloadAllAttachments() async {
+        let batch = bulkTargets
+        guard !batch.isEmpty, !bulkDownloading else { return }
+        bulkDownloading = true
+        defer {
+            bulkDownloading = false
+            bulkProgressText = ""
+        }
+        var okCount = 0
+        var failCount = 0
+        for (idx, entry) in batch.enumerated() {
+            guard store.currentRoomID == room.id else { break }
+            bulkProgressText = "다운 \(idx + 1)/\(batch.count)"
+            do {
+                let media = try await store.attachments.download(chatId: room.id, messageId: entry.id)
+                if media.partial == true {
+                    failCount += 1
+                } else {
+                    okCount += 1
+                    store.updateAttachmentPath(roomId: room.id, messageId: entry.id, path: media.path)
+                }
+            } catch {
+                failCount += 1
+            }
+        }
+        if failCount > 0 {
+            store.showToast("첨부 \(okCount)개 완료 · \(failCount)개 실패", style: .error)
+        } else {
+            store.showToast("미다운로드 첨부 \(okCount)개 모두 다운로드 완료")
         }
     }
 
@@ -127,7 +455,12 @@ struct ChatView: View {
                 }
             }
             HStack(spacing: 4) {
-                Text("\(room.member_count)명 · 메시지 \(max(store.totalMessages, rows.count))개")
+                Text("\(room.member_count)명 · 메시지 \(max(store.totalMessages, store.currentRoomID == room.id ? store.entries.count : 0))개")
+                if bulkDownloading {
+                    Text("· \(bulkProgressText)").foregroundColor(CraftTheme.accent)
+                } else if !mediaEntries.isEmpty {
+                    Text("· 첨부 \(mediaEntries.filter(\.isDownloaded).count)/\(mediaEntries.count)")
+                }
                 if store.syncPending {
                     Text("· 동기화 중…").foregroundColor(CraftTheme.accent)
                 }
@@ -138,10 +471,13 @@ struct ChatView: View {
         }
     }
 
-    /// 하단: 카톡 작성창(관리자·카톡 방) 또는 문자 방 읽기 전용 안내. 메일 답장창은 다음 묶음
+    /// 하단: 카톡 작성창(관리자·카톡 방), 메일 답장창(관리자·메일 방), 문자 방 읽기 전용 안내
     @ViewBuilder private var bottomBar: some View {
         if store.isAdmin && room.canSendKakao {
             composer
+        } else if room.channel == .mail && store.isAdmin {
+            MailComposerBar(room: room, replyTo: $mailReplyTo)
+                .id(room.id)
         } else if room.channel == .sms {
             HStack(spacing: 6) {
                 ChannelBadge(channel: room.channel, size: 15)
@@ -233,8 +569,14 @@ struct ChatView: View {
 
 /// 데스크 BubbleFeedView 모양의 말풍선 한 줄
 private struct BubbleRow: View {
+    @EnvironmentObject var store: MobileStore
+    @EnvironmentObject var presenter: MediaPresenter
     let row: ChatRow
+    let chatId: String
     let maxBubbleWidth: CGFloat
+    /// 검색·인용 이동으로 고른 메시지 (주황 테두리)
+    let highlighted: Bool
+    let onJump: (String) -> Void
 
     var body: some View {
         let e = row.entry
@@ -285,10 +627,18 @@ private struct BubbleRow: View {
         let body = e.bubbleText
         return VStack(alignment: .leading, spacing: 4) {
             if let quote = e.reply {
-                Text("↪ \(quote.senderName ?? "원문"): \(Self.clippedQuote(quote.text))")
-                    .font(.system(size: 12))
-                    .foregroundColor(CraftTheme.textSecondary)
-                    .lineLimit(2)
+                // 인용을 누르면 원문 메시지로 이동 (데스크 kakao-quote 링크)
+                Button {
+                    onJump(quote.messageId)
+                } label: {
+                    Text("↪ \(quote.senderName ?? "원문"): \(Self.clippedQuote(quote.text))")
+                        .font(.system(size: 12))
+                        .foregroundColor(CraftTheme.textSecondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("원문 메시지로 이동")
             }
             if e.is_deleted == true {
                 Text("삭제됨 · 원문 보존")
@@ -307,7 +657,7 @@ private struct BubbleRow: View {
                     .textSelection(.enabled)
             }
             if e.hasMedia {
-                AttachmentPlaceholder(entry: e)
+                AttachmentBlock(chatId: chatId, entry: e)
             }
         }
         .padding(.horizontal, 12)
@@ -315,7 +665,10 @@ private struct BubbleRow: View {
         .background(e.is_from_me ? CraftTheme.bubbleOut : CraftTheme.bubbleIn, in: RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
-                .stroke(e.is_from_me ? CraftTheme.bubbleOutBorder : CraftTheme.bubbleInBorder, lineWidth: 1)
+                .stroke(
+                    highlighted ? CraftTheme.highlight : (e.is_from_me ? CraftTheme.bubbleOutBorder : CraftTheme.bubbleInBorder),
+                    lineWidth: highlighted ? 2 : 1
+                )
         )
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 12))
         .contextMenu {
@@ -324,7 +677,29 @@ private struct BubbleRow: View {
             } label: {
                 Label("복사", systemImage: "doc.on.doc")
             }
+            // 첨부 메뉴 (데스크 MediaActions.menu. 맥 전용 'Finder에서 보기·경로 복사'는 뺐다)
+            if e.hasMedia {
+                let canGet = e.isDownloaded || e.hasDownloadUrl
+                Button { media(.primary, e) } label: {
+                    Label(e.isPhoto ? "크게 보기" : "열기", systemImage: e.isPhoto ? "photo" : "doc")
+                }
+                .disabled(!canGet)
+                Button { media(.share, e) } label: { Label("공유", systemImage: "square.and.arrow.up") }
+                    .disabled(!canGet)
+                if e.isPhoto {
+                    Button { media(.copyImage, e) } label: { Label("사진 복사", systemImage: "doc.on.clipboard") }
+                        .disabled(!canGet)
+                }
+                Button { media(e.isDownloaded ? .redownload : .download, e) } label: {
+                    Label(e.isDownloaded ? "다시 다운로드" : "다운로드", systemImage: "arrow.down.circle")
+                }
+                .disabled(!e.hasDownloadUrl)
+            }
         }
+    }
+
+    private func media(_ kind: MediaActions.Kind, _ e: Entry) {
+        MediaActions.perform(kind, store: store, presenter: presenter, chatId: chatId, entry: e)
     }
 
     /// 인용 한 줄: 줄바꿈을 공백으로, 90자 넘으면 89자 + …
@@ -338,38 +713,5 @@ private struct BubbleRow: View {
         let body = e.bubbleText
         if e.hasMedia { return body.isEmpty ? "[\(e.mediaTitle)]" : body + "\n[\(e.mediaTitle)]" }
         return body
-    }
-}
-
-/// 첨부 자리표시 카드 (종류 아이콘 + 제목). 실제 사진 표시는 다음 묶음
-private struct AttachmentPlaceholder: View {
-    let entry: Entry
-
-    private var symbol: String {
-        if entry.isPhoto { return "photo" }
-        switch entry.type {
-        case "video": return "video"
-        case "audio": return "waveform"
-        default: return "doc"
-        }
-    }
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: symbol)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundColor(CraftTheme.accent)
-                .frame(width: 30, height: 30)
-                .background(CraftTheme.accentSoft, in: RoundedRectangle(cornerRadius: 7))
-            Text(entry.mediaTitle)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundColor(CraftTheme.textPrimary)
-                .lineLimit(2)
-            Spacer(minLength: 0)
-        }
-        .padding(8)
-        .frame(minWidth: 180)
-        .background(CraftTheme.surfaceElevated.opacity(0.7), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(CraftTheme.border, lineWidth: 1))
     }
 }

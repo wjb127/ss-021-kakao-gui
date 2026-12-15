@@ -5,12 +5,15 @@ final class StubProtocol: URLProtocol {
     static var handler: ((URLRequest) -> (Int, Data))?
     /// 값을 돌려주면 HTTP 응답 대신 그 네트워크 오류로 실패시킨다
     static var failure: ((URLRequest) -> URLError?)?
+    /// 응답 헤더 (첨부 Content-Disposition 등)
+    static var headers: ((URLRequest) -> [String: String]?)?
     static var requests: [URLRequest] = []
     static var lastRequest: URLRequest? { requests.last }
 
     static func reset() {
         handler = nil
         failure = nil
+        headers = nil
         requests = []
     }
 
@@ -44,7 +47,7 @@ final class StubProtocol: URLProtocol {
             return
         }
         let (status, data) = StubProtocol.handler?(request) ?? (200, Data("{}".utf8))
-        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: StubProtocol.headers?(request))!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)

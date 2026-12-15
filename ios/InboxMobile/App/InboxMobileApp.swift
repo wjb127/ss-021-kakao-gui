@@ -33,7 +33,8 @@ struct InboxMobileApp: App {
                 } else if store.user == nil {
                     LoginView()
                 } else {
-                    MainTabView()
+                    // 하단 토스트 (복사·다운로드 진행/완료/실패)
+                    MainTabView().deskToastHost()
                 }
             }
             .environmentObject(store)

@@ -21,6 +21,8 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         ITSAppUsesNonExemptEncryption: false
+        # 사진 크게 보기의 '사진 저장' (추가 전용). 없으면 저장하는 순간 앱이 종료된다
+        NSPhotoLibraryAddUsageDescription: 대화방 사진을 사진 앱에 저장하려면 허용해 주세요.
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
     settings:

@@ -50,6 +50,25 @@ enum CraftTheme {
 
     static let cardShadow = Color(hex: 0x18221C, alpha: 0.04)
 
+    // 하단 토스트 (데스크 DeskToast)
+    static let toastBg = Color(hex: 0x1B231F, alpha: 0.94)
+    static let toastSuccess = Color(hex: 0x4ADE80)
+    static let toastError = Color(hex: 0xF87171)
+    static let toastText = Color.white
+    static let toastInfo = Color.white.opacity(0.85)
+    static let toastBorder = Color.white.opacity(0.08)
+    static let toastShadow = Color.black.opacity(0.18)
+    static let toastShadowNear = Color.black.opacity(0.08)
+
+    // 메일 카드 검색 강조 테두리 (데스크 MailCardView)
+    static let mailHighlight = Color(hex: 0xF2C94C)
+
+    // 사진 크게 보기 (검은 바탕 위 흰 글자·버튼)
+    static let viewerBg = Color.black
+    static let viewerText = Color.white
+    static let viewerButtonBg = Color.white.opacity(0.14)
+    static let photoOverlay = Color.black.opacity(0.45)
+
     // 따뜻한 파스텔 아바타 쌍 (배경, 글자)
     static let avatarTones: [(bg: Color, fg: Color)] = [
         (Color(hex: 0xDCE8D5), Color(hex: 0x1E3A2F)),
