@@ -88,7 +88,10 @@ struct ChatView: View {
             ToolbarItem(placement: .principal) { header }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 // 데스크 오른쪽 패널처럼 누구나 본다. 바꾸는 동작만 관리자
-                Button("정보") { showInfo = true }
+                Button { showInfo = true } label: {
+                    Image(systemName: room.category == "client" ? "bolt.horizontal.circle" : "info.circle")
+                }
+                .accessibilityLabel(room.category == "client" ? "자동 처리" : "정보")
                 headerMenu
             }
         }
@@ -259,6 +262,14 @@ struct ChatView: View {
 
     private var headerMenu: some View {
         Menu {
+            // 자동 처리·할 일·메모(데스크 오른쪽 패널)를 … 메뉴에서도 바로 연다
+            Section {
+                Button {
+                    showInfo = true
+                } label: {
+                    Label(room.category == "client" ? "자동 처리 · 할 일 · 메모" : "할 일 · 메모", systemImage: "bolt.horizontal.circle")
+                }
+            }
             if !bulkTargets.isEmpty || bulkDownloading {
                 Button {
                     Task { await downloadAllAttachments() }

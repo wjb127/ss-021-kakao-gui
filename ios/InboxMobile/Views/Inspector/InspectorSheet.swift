@@ -46,7 +46,7 @@ struct InspectorSheet: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .background(CraftTheme.inspectorBg)
-            .navigationTitle("할 일 · 메모")
+            .navigationTitle(room.category == "client" ? "자동 처리 · 할 일 · 메모" : "할 일 · 메모")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(CraftTheme.titlebarBg, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
