@@ -39,6 +39,8 @@ struct InspectorSheet: View {
                     if room.category == "client" {
                         AutoDispatchCard(room: room)
                     }
+                    // 데스크 대화창 머리의 N일 복사 · 전체복사 (사용자 요청으로 이쪽에 모음)
+                    CopyCard(room: room)
                     checklistCard
                     memoCard
                 }
@@ -46,7 +48,7 @@ struct InspectorSheet: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .background(CraftTheme.inspectorBg)
-            .navigationTitle(room.category == "client" ? "자동 처리 · 할 일 · 메모" : "할 일 · 메모")
+            .navigationTitle(room.category == "client" ? "자동 처리 · 복사 · 할 일 · 메모" : "복사 · 할 일 · 메모")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(CraftTheme.titlebarBg, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)

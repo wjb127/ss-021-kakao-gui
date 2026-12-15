@@ -30,10 +30,6 @@ struct ChatView: View {
 
     // 텍스트 모드 · 복사 (데스크 ChatPaneView)
     @State private var textMode = false
-    @AppStorage("mobile.copyDays") private var copyDays = 2
-    @State private var copyBusy = false
-    @State private var showDaysPrompt = false
-    @State private var daysText = ""
 
     // 대화 내 검색 · 메시지로 이동
     @State private var searchOpen = false
@@ -148,21 +144,6 @@ struct ChatView: View {
         } message: {
             Text(Self.preview(pendingText))
         }
-        .alert("복사할 일수", isPresented: $showDaysPrompt) {
-            TextField("1~3650", text: $daysText)
-                .keyboardType(.numberPad)
-            Button("취소", role: .cancel) {}
-            Button("복사") {
-                if let n = Int(daysText.filter(\.isNumber).prefix(4)), (1...3650).contains(n) {
-                    copyDays = n
-                    Task { await copyMessages(all: false) }
-                } else {
-                    store.showToast("복사 일수는 1~3650 사이의 정수로 입력해 주세요.", style: .error)
-                }
-            }
-        } message: {
-            Text("최근 며칠치 대화를 복사할까요?")
-        }
     }
 
     /// 말풍선 대화 (이전 대화 더 불러오기 · 인용·검색 이동 · 첨부)
@@ -267,7 +248,7 @@ struct ChatView: View {
                 Button {
                     showInfo = true
                 } label: {
-                    Label(room.category == "client" ? "자동 처리 · 할 일 · 메모" : "할 일 · 메모", systemImage: "bolt.horizontal.circle")
+                    Label(room.category == "client" ? "자동 처리 · 복사 · 할 일 · 메모" : "복사 · 할 일 · 메모", systemImage: "bolt.horizontal.circle")
                 }
             }
             if !bulkTargets.isEmpty || bulkDownloading {
@@ -282,27 +263,6 @@ struct ChatView: View {
                 textMode.toggle()
             } label: {
                 Label(textMode ? "말풍선" : "텍스트", systemImage: textMode ? "bubble.left.and.bubble.right" : "doc.text")
-            }
-            Section {
-                Button {
-                    Task { await copyMessages(all: false) }
-                } label: {
-                    Label("최근 \(copyDays)일 복사", systemImage: "doc.on.doc")
-                }
-                .disabled(copyBusy)
-                Button {
-                    daysText = String(copyDays)
-                    showDaysPrompt = true
-                } label: {
-                    Label("복사 일수 바꾸기…", systemImage: "calendar")
-                }
-                .disabled(copyBusy)
-                Button {
-                    Task { await copyMessages(all: true) }
-                } label: {
-                    Label("전체복사", systemImage: "doc.on.doc.fill")
-                }
-                .disabled(copyBusy)
             }
             Section {
                 Button {
@@ -459,26 +419,6 @@ struct ChatView: View {
     }
 
     // MARK: 복사 · 전체다운로드 (데스크 copyMessages · downloadAllAttachments 와 같은 문구)
-
-    private func copyMessages(all: Bool) async {
-        guard !copyBusy else { return }
-        copyBusy = true
-        defer { copyBusy = false }
-        let days = copyDays
-        store.showToast(all ? "전체 대화 복사 중…" : "최근 \(days)일 대화 복사 중…", style: .loading)
-        do {
-            guard let out = try await store.exportText(room: room, all: all, days: days) else {
-                store.showToast("복사할 대화가 없습니다", style: .info)
-                return
-            }
-            UIPasteboard.general.string = out.text
-            store.showToast(all ? "전체 대화 \(out.count)건 복사 완료" : "최근 \(days)일 대화 \(out.count)건 복사 완료")
-        } catch is CancellationError {
-            store.hideToast()
-        } catch {
-            store.showToast(error.localizedDescription, style: .error)
-        }
-    }
 
     private func downloadAllAttachments() async {
         let batch = bulkTargets
