@@ -13,6 +13,12 @@ final class MobileStore: ObservableObject {
     @Published var rooms: [Room] = []
     @Published var entries: [Entry] = []
     @Published var hasMore = false
+    /// 대화창 머리의 "메시지 N개" (서버 total, 없으면 불러온 수)
+    @Published private(set) var totalMessages = 0
+    /// 서버가 카카오 원본 동기화를 아직 하는 중 (머리에 "동기화 중…")
+    @Published private(set) var syncPending = false
+    /// 방 목록을 받을 때마다 1 올린다. Room == 가 id 만 비교해 rooms 의 onChange 로는 안읽음·시간 변화를 못 잡는다
+    @Published private(set) var roomsVersion = 0
     @Published private(set) var currentRoomID: String?
     @Published private(set) var loadingOlder = false
     @Published private(set) var sending = false
@@ -67,6 +73,8 @@ final class MobileStore: ObservableObject {
         rooms = []
         entries = []
         hasMore = false
+        totalMessages = 0
+        syncPending = false
         clearIssue()
         currentRoomID = nil
     }
@@ -93,6 +101,7 @@ final class MobileStore: ObservableObject {
     func loadRooms() async {
         do {
             rooms = try await api.get([Room].self, "/api/chats")
+            roomsVersion &+= 1
             clearIssue()
         } catch {
             handle(error)
@@ -130,6 +139,8 @@ final class MobileStore: ObservableObject {
             currentRoomID = room.id
             entries = []
             hasMore = false
+            totalMessages = 0
+            syncPending = false
         }
         defer { if older { loadingOlder = false } }
         do {
@@ -144,6 +155,10 @@ final class MobileStore: ObservableObject {
             } else {
                 apply(refresh: page)
             }
+            let total = max(page.total ?? entries.count, entries.count)
+            if totalMessages != total { totalMessages = total }
+            let pending = page.syncPending ?? false
+            if syncPending != pending { syncPending = pending }
             clearIssue()
         } catch {
             guard currentRoomID == room.id, !Task.isCancelled else { return }
@@ -169,7 +184,9 @@ final class MobileStore: ObservableObject {
             kept = entries.filter { $0.timestamp < boundary.timestamp }
         }
         let pageIDs = Set(page.messages.map(\.id))
-        let merged = kept.filter { !pageIDs.contains($0.id) } + page.messages
+        // 서버가 지워졌다고 알려 준 메시지는 남겨 둔 이전 메시지에서도 뺀다 (데스크와 같음)
+        let deletedIDs = Set(page.deletedMessageIds ?? [])
+        let merged = kept.filter { !pageIDs.contains($0.id) && !deletedIDs.contains($0.id) } + page.messages
         if merged != entries { entries = merged }
         let more = kept.isEmpty ? page.hasMore : hasMore
         if hasMore != more { hasMore = more }

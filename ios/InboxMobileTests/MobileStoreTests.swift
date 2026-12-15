@@ -276,4 +276,55 @@ final class MobileStoreTests: XCTestCase {
         XCTAssertEqual(store.issue, "")
         XCTAssertNil(store.currentRoomID)
     }
+
+    // MARK: 데스크 이식: 메시지 수 · 동기화 · 삭제 · 목록 버전
+
+    func testTotalAndSyncPendingFollowServerAndResetOnRoomSwitch() async {
+        let store = makeStore()
+        StubProtocol.handler = { _ in
+            (200, Data(#"{"messages":[{"id":"m1","sender_id":null,"sender_name":null,"text":"가","is_from_me":false,"timestamp":"2026-12-13T09:01:00+09:00","type":"text"}],"hasMore":true,"total":250,"syncPending":true}"#.utf8))
+        }
+        await store.loadMessages(room: room("1"))
+        XCTAssertEqual(store.totalMessages, 250)
+        XCTAssertTrue(store.syncPending)
+
+        // total 이 없으면 불러온 수, 동기화 끝
+        StubProtocol.handler = { _ in (200, self.pageJSON([("m9", 1), ("m10", 2)], hasMore: false)) }
+        await store.loadMessages(room: room("2"))
+        XCTAssertEqual(store.totalMessages, 2)
+        XCTAssertFalse(store.syncPending)
+    }
+
+    func testRefreshDropsDeletedMessagesFromKeptOlder() async {
+        let store = makeStore()
+        let r = room()
+        StubProtocol.handler = { req in
+            if req.url?.query?.contains("beforeId") == true { return (200, self.pageJSON([("m1", 1), ("m2", 2)], hasMore: false)) }
+            return (200, self.pageJSON([("m3", 3), ("m4", 4)], hasMore: true))
+        }
+        await store.loadMessages(room: r)
+        await store.loadMessages(room: r, older: true)
+        XCTAssertEqual(store.entries.map(\.id), ["m1", "m2", "m3", "m4"])
+
+        StubProtocol.handler = { _ in
+            let list = [("m3", 3), ("m4", 4)].map { id, minute in
+                String(format: #"{"id":"%@","sender_id":null,"sender_name":null,"text":"가","is_from_me":false,"timestamp":"2026-12-13T09:%02d:00+09:00","type":"text"}"#, id, minute)
+            }.joined(separator: ",")
+            return (200, Data(#"{"messages":[\#(list)],"hasMore":true,"deletedMessageIds":["m1"]}"#.utf8))
+        }
+        await store.loadMessages(room: r)
+        XCTAssertEqual(store.entries.map(\.id), ["m2", "m3", "m4"])
+    }
+
+    func testLoadRoomsBumpsVersionEvenWhenIdsSame() async {
+        let store = makeStore()
+        StubProtocol.handler = { _ in (200, Data(#"[{"id":"1","display_name":"가","category":"client","member_count":2,"unread_count":0}]"#.utf8)) }
+        await store.loadRooms()
+        let first = store.roomsVersion
+        StubProtocol.handler = { _ in (200, Data(#"[{"id":"1","display_name":"가","category":"client","member_count":2,"unread_count":4,"board":{"stage":"progress","revision":2}}]"#.utf8)) }
+        await store.loadRooms()
+        XCTAssertEqual(store.roomsVersion, first + 1)
+        XCTAssertEqual(store.rooms.first?.unread_count, 4)
+        XCTAssertEqual(store.rooms.first?.stageEnum, .progress)
+    }
 }

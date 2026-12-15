@@ -23,8 +23,20 @@ enum DateText {
     static let dayLabel = formatter("yyyy년 M월 d일 EEEE")
     static let minuteKey = formatter("yyyy-MM-dd HH:mm")
 
+    // 같은 시각 문자열을 다시 풀지 않게 결과를 기억한다 (방 1,200여 개 × 갱신마다 ISO 풀기 방지, 데스크 DateParsing 과 같은 방식)
+    private static let parseLock = NSLock()
+    private static var parsed: [String: Date] = [:]
+
     static func parse(_ iso: String) -> Date? {
-        fractional.date(from: iso) ?? plain.date(from: iso)
+        parseLock.lock()
+        if let hit = parsed[iso] { parseLock.unlock(); return hit }
+        parseLock.unlock()
+        guard let date = fractional.date(from: iso) ?? plain.date(from: iso) else { return nil }
+        parseLock.lock()
+        if parsed.count > 50_000 { parsed.removeAll(keepingCapacity: true) }
+        parsed[iso] = date
+        parseLock.unlock()
+        return date
     }
 
     /// 방 목록 오른쪽 시각: 오늘은 시:분, 어제는 "어제", 그 전은 월/일

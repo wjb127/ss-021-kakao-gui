@@ -17,7 +17,7 @@ struct AutoDispatchSheet: View {
             Form {
                 if let s = state {
                     if !s.master {
-                        Section { Text("설정의 전체 스위치가 꺼져 있어요.").foregroundStyle(.orange) }
+                        Section { Text("설정의 전체 스위치가 꺼져 있어요.").foregroundStyle(CraftTheme.badgeAmberText) }
                     }
                     if s.projectPaths.isEmpty {
                         Section { Text("연결된 프로젝트가 없어 켤 수 없어요.").foregroundStyle(.secondary) }
@@ -38,7 +38,7 @@ struct AutoDispatchSheet: View {
                     }
                 } else if let loadError {
                     Section {
-                        Text(loadError).foregroundStyle(.red)
+                        Text(loadError).foregroundStyle(CraftTheme.badgeRed)
                         Button("다시 시도") { Task { await load() } }
                     }
                 } else {

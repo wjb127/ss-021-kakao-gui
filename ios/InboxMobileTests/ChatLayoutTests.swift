@@ -34,4 +34,11 @@ final class ChatLayoutTests: XCTestCase {
         ])
         XCTAssertEqual(rows.map(\.showDate), [true, true])
     }
+
+    func testSystemMessageHasNoSender() {
+        let sys = Entry(id: "2", sender_id: "가", sender_name: "가", text: "가", is_from_me: false,
+                        timestamp: "2026-12-13T09:53:00Z", type: "system")
+        let rows = ChatLayout.rows([e("1", me: false, sender: "가", "2026-12-13T09:52:01Z"), sys])
+        XCTAssertEqual(rows.map(\.showSender), [true, false])
+    }
 }

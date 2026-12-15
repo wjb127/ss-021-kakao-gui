@@ -1,65 +1,67 @@
 import SwiftUI
 
-enum RoomFilter: String, CaseIterable, Identifiable {
-    case all = "전체"
-    case client = "고객"
-    case unread = "안읽음"
-    var id: String { rawValue }
-}
-
+/// 인박스 탭: 데스크 사이드바(RoomListView)와 같은 필터·행 모양의 방 목록 → 대화창
 struct RoomListView: View {
     @EnvironmentObject var store: MobileStore
-    @State private var filter: RoomFilter = .client
-    @State private var query = ""
-    @State private var showSettings = false
+    @State private var options = RoomFilterOptions()
+    @State private var initializedFilter = false
+    /// 거른 방 목록. 조건이나 목록(roomsVersion)이 바뀔 때만 다시 계산한다 (body 마다 거르고 정렬하지 않음)
+    @State private var cachedRooms: [Room] = []
 
-    private var visible: [Room] {
-        store.rooms.filter { room in
-            switch filter {
-            case .all: break
-            case .client: if !room.isClient { return false }
-            case .unread: if room.unread_count == 0 { return false }
-            }
-            return query.isEmpty || room.name.localizedCaseInsensitiveContains(query)
-        }
+    private func refreshRooms() {
+        cachedRooms = options.apply(store.rooms)
     }
 
     var body: some View {
-        // 필터 결과는 한 번만 계산한다
-        let v = visible
+        let rooms = cachedRooms
         NavigationStack {
-            List(v) { room in
-                NavigationLink(value: room) {
-                    // Room 의 == 는 id 만 비교하므로 바뀌는 값은 따로 넘겨야 행이 다시 그려진다
-                    RoomRow(room: room, unread: room.unread_count, preview: room.last_message_preview, at: room.last_message_at)
-                }
-            }
-            .listStyle(.plain)
-            .navigationTitle("인박스")
-            .navigationDestination(for: Room.self) { ChatView(room: $0) }
-            .searchable(text: $query, prompt: "방 이름")
-            .refreshable { await store.loadRooms() }
-            .safeAreaInset(edge: .top) {
-                VStack(spacing: 0) {
-                    if !store.issue.isEmpty { IssueBanner(text: store.issue) }
-                    Picker("필터", selection: $filter) {
-                        ForEach(RoomFilter.allCases) { Text($0.rawValue).tag($0) }
+            VStack(spacing: 0) {
+                if !store.issue.isEmpty { IssueBanner(text: store.issue) }
+                filterHeader
+                Rectangle().fill(CraftTheme.border).frame(height: 1)
+                List(rooms) { room in
+                    NavigationLink(value: room) {
+                        // Room 의 == 는 id 만 비교하므로 바뀌는 값은 따로 넘겨야 행이 다시 그려진다
+                        RoomRow(
+                            room: room,
+                            unread: room.unread_count,
+                            time: DateText.relative(room.last_message_at),
+                            stage: room.stageEnum,
+                            category: room.category
+                        )
                     }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal)
-                    .padding(.top, store.issue.isEmpty ? 0 : 6)
-                    .padding(.bottom, 6)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+                    .listRowBackground(CraftTheme.sidebarBg)
+                    .listRowSeparatorTint(CraftTheme.border)
                 }
-                .background(.bar)
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .background(CraftTheme.sidebarBg)
+                .overlay {
+                    if rooms.isEmpty {
+                        Text(options.channel == .external ? "열린 외부 알림이 없습니다" : "일치하는 대화가 없습니다")
+                            .font(.system(size: 13))
+                            .foregroundColor(CraftTheme.textMuted)
+                    }
+                }
+                .refreshable { await store.loadRooms() }
             }
-            .overlay {
-                if v.isEmpty { ContentUnavailableView("방이 없어요", systemImage: "tray") }
-            }
+            .background(CraftTheme.sidebarBg)
+            .navigationTitle("인박스")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                Button { showSettings = true } label: { Image(systemName: "gearshape") }
-                    .accessibilityLabel("설정")
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 7) {
+                        DeskMarkImage(size: 22, cornerRadius: 5)
+                        Text("카카오 인박스")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundColor(CraftTheme.textPrimary)
+                    }
+                }
             }
-            .sheet(isPresented: $showSettings) { SettingsView() }
+            .toolbarBackground(CraftTheme.titlebarBg, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .navigationDestination(for: Room.self) { ChatView(room: $0) }
             .task {
                 // 목록 화면이 떠 있는 동안 먼저 한 번 받고, 이후 15초마다 새로 받는다
                 while !Task.isCancelled {
@@ -69,60 +71,204 @@ struct RoomListView: View {
                 }
             }
         }
+        .onAppear {
+            if !initializedFilter {
+                initializedFilter = true
+                options.category = store.isAdmin ? .client : .all
+            }
+            refreshRooms()
+        }
+        .onChange(of: store.isAdmin) { _, isAdmin in
+            if !isAdmin {
+                options.category = .all
+                if options.channel == .external { options.channel = .all }
+            }
+        }
+        .onChange(of: options) { _, _ in refreshRooms() }
+        .onChange(of: store.roomsVersion) { _, _ in refreshRooms() }
     }
-}
 
-private struct RoomRow: View {
-    let room: Room
-    let unread: Int
-    let preview: String?
-    let at: String?
+    // MARK: 필터 머리 (데스크 사이드바 머리와 같은 순서: 분류 탭 → 검색 → 채널·단계·안 읽음)
 
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Text(String(room.name.prefix(1)))
-                .font(.headline)
-                .frame(width: 40, height: 40)
-                .background(Color(red: 0.98, green: 0.88, blue: 0), in: RoundedRectangle(cornerRadius: 12))
-            VStack(alignment: .leading, spacing: 3) {
-                HStack {
-                    Text(room.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Spacer()
-                    Text(DateText.relative(at)).font(.caption).foregroundStyle(.secondary)
-                }
-                HStack {
-                    Text(MessageText.normalized(preview ?? ""))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                    Spacer()
-                    if unread > 0 {
-                        Text("\(unread)")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(.red, in: Capsule())
+    private var filterHeader: some View {
+        VStack(spacing: 8) {
+            if store.isAdmin {
+                HStack(spacing: 2) {
+                    ForEach(RoomCategoryFilter.allCases) { tab in
+                        Button {
+                            // '전체'는 카카오톡 방부터 보여 준다. 이미 고른 채널이 있으면 그대로 둔다
+                            if tab == .all && options.channel == .all { options.channel = .kakao }
+                            options.category = tab
+                        } label: {
+                            let on = options.category == tab
+                            Text(tab.rawValue)
+                                .font(.system(size: 13, weight: on ? .semibold : .medium))
+                                .foregroundColor(on ? CraftTheme.textPrimary : CraftTheme.textSecondary)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 30)
+                                .background(on ? CraftTheme.surfaceElevated : .clear, in: RoundedRectangle(cornerRadius: 6))
+                                .shadow(color: on ? CraftTheme.cardShadow : .clear, radius: 1, y: 1)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
+                }
+                .padding(2)
+                .background(CraftTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 13))
+                    .foregroundColor(CraftTheme.textMuted)
+                TextField("대화방 이름 검색", text: $options.query)
+                    .font(.system(size: 14))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                if !options.query.isEmpty {
+                    Button { options.query = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 14))
+                            .foregroundColor(CraftTheme.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("검색어 지우기")
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 36)
+            .background(CraftTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(CraftTheme.border, lineWidth: 1))
+
+            HStack(spacing: 6) {
+                channelMenu
+                // 외부 보기에는 단계·안 읽음이 없다 (데스크와 같음)
+                if options.channel != .external {
+                    stageMenu
+                    Button("안 읽음") { options.unreadOnly.toggle() }
+                        .buttonStyle(CraftChipButtonStyle(selected: options.unreadOnly))
                 }
             }
         }
-        .padding(.vertical, 4)
+        .padding(12)
+        .background(CraftTheme.sidebarBg)
+    }
+
+    private func channelTitle(_ channel: MessageChannel) -> String {
+        if !channel.connected { return "\(channel.title) (연결 전)" }
+        let n = channel == .external ? 0 : options.unreadRooms(store.rooms, channel: channel)
+        return n > 0 ? "\(channel.title)  \(n)" : channel.title
+    }
+
+    // 닫힌 메뉴 글자: 모든 채널이면 '채널', 고르면 채널 이름 (안 읽은 방이 있으면 숫자)
+    private var channelLabel: String {
+        if options.channel == .all { return "채널" }
+        let n = options.channel == .external ? 0 : options.unreadRooms(store.rooms, channel: options.channel)
+        return n > 0 ? "\(options.channel.title) \(n)" : options.channel.title
+    }
+
+    private var channelMenu: some View {
+        Menu {
+            // 외부는 관리자만
+            ForEach(MessageChannel.allCases.filter { $0 != .external || store.isAdmin }, id: \.self) { ch in
+                Button {
+                    options.channel = ch
+                } label: {
+                    if options.channel == ch {
+                        Label(channelTitle(ch), systemImage: "checkmark")
+                    } else {
+                        Text(channelTitle(ch))
+                    }
+                }
+                .disabled(!ch.connected)
+                if ch == .all { Divider() }
+            }
+        } label: {
+            menuLabel(channelLabel, active: options.channel != .all)
+        }
+        .accessibilityLabel("채널 고르기")
+    }
+
+    private var stageMenu: some View {
+        Menu {
+            Button("전체 단계") { options.stage = nil }
+            Divider()
+            ForEach(Stage.allCases, id: \.self) { st in
+                Button(st.title) { options.stage = st }
+            }
+        } label: {
+            menuLabel(options.stage?.title ?? "전체 단계", active: false)
+        }
+    }
+
+    private func menuLabel(_ text: String, active: Bool) -> some View {
+        HStack {
+            Text(text)
+                .font(.system(size: 13))
+                .foregroundColor(active ? CraftTheme.textPrimary : CraftTheme.textSecondary)
+                .lineLimit(1)
+            Spacer(minLength: 2)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundColor(CraftTheme.textMuted)
+        }
+        .padding(.horizontal, 9)
+        .frame(maxWidth: .infinity)
+        .frame(height: 32)
+        .background(CraftTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 7))
+        .overlay(RoundedRectangle(cornerRadius: 7).stroke(CraftTheme.border, lineWidth: 1))
     }
 }
 
-/// 서버·연결 오류를 화면 위에 한 줄로 보여준다 (서버 메시지 그대로)
-struct IssueBanner: View {
-    let text: String
+/// 방 행: [단계 색 아이콘] [분류 배지 · 채널 배지 · 이름 · 안 읽음] / [인원 · 시간]
+private struct RoomRow: View {
+    let room: Room
+    let unread: Int
+    let time: String
+    let stage: Stage
+    let category: String?
 
     var body: some View {
-        Label(text, systemImage: "exclamationmark.triangle.fill")
-            .font(.footnote)
-            .lineLimit(1)
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Color.orange)
+        HStack(spacing: 10) {
+            let color = CraftTheme.stageColor(stage)
+            Image(systemName: room.avatarSymbol)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(color)
+                .frame(width: 34, height: 34)
+                .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
+                .accessibilityLabel(stage.title)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    if let label = room.categoryLabel {
+                        Text(label)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(CraftTheme.categorySolid(category), in: RoundedRectangle(cornerRadius: 4))
+                    }
+                    ChannelBadge(channel: room.channel, size: 16)
+                    Text(room.name)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(CraftTheme.textPrimary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if unread > 0 { UnreadCapsule(count: unread) }
+                }
+                HStack(spacing: 4) {
+                    Image(systemName: "person.2.fill")
+                        .font(.system(size: 10))
+                    Text(String(room.member_count))
+                        .font(.system(size: 12))
+                    Spacer()
+                    Text(time)
+                        .font(.system(size: 12))
+                }
+                .foregroundColor(CraftTheme.textMuted)
+            }
+        }
+        .padding(.vertical, 9)
     }
 }

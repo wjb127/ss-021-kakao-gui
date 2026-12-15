@@ -29,7 +29,8 @@ enum ChatLayout {
             let hasPrev = i > 0
             let hasNext = i + 1 < entries.count
             let showDate = !hasPrev || days[i - 1] != days[i]
-            let showSender = !cur.is_from_me && (showDate || !hasPrev || !sameGroup(i - 1, i))
+            // 시스템 메시지(입장·퇴장 등)는 가운데 회색 글자라 보낸 사람을 달지 않는다 (데스크와 같음)
+            let showSender = !cur.is_from_me && cur.type != "system" && (showDate || !hasPrev || !sameGroup(i - 1, i))
             let showTime = !hasNext || days[i + 1] != days[i] || !sameGroup(i, i + 1)
             return ChatRow(entry: cur, date: dates[i], showDate: showDate, showSender: showSender, showTime: showTime)
         }
