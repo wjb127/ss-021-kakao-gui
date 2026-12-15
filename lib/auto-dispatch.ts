@@ -15,6 +15,7 @@ import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, read
 import os from "node:os";
 import path from "node:path";
 import { listMessages } from "./kakaocli";
+import { fetchMessageAttachment } from "./attachment-fetch";
 import {
   enqueueAutoDispatch,
   finishAutoDispatch,
@@ -222,15 +223,57 @@ function kstStamp(iso: string): string {
   return `${p(k.getUTCMonth() + 1)}-${p(k.getUTCDate())} ${p(k.getUTCHours())}:${p(k.getUTCMinutes())}`;
 }
 
-function messageLine(m: Message): string {
+const MEDIA_LABEL: Record<string, string> = {
+  photo: "사진",
+  multi_photo: "사진 여러 장",
+  video: "동영상",
+  file: "파일",
+  audio: "음성",
+};
+/** 첨부 하나 받는 데 기다리는 최대 시간. 넘으면 경로 없이 넣는다 */
+const ATTACH_TIMEOUT_MS = 20_000;
+
+/**
+ * 세션이 사진·파일을 직접 열 수 있게, 고객이 보낸 첨부를 ~/Downloads/kakao-inbox 에 받아 localFilePath 를 채운다.
+ * 이미 받은 것은 다시 받지 않는다(다운로드 기록·카톡 앱 원본 우선). 실패하면 그 메시지는 경로 없이 둔다
+ */
+export async function attachLocalPaths(
+  messages: Message[],
+  fetcher: typeof fetchMessageAttachment = fetchMessageAttachment,
+): Promise<Message[]> {
+  const out: Message[] = [];
+  for (const m of messages) {
+    if (m.is_from_me || !MEDIA_LABEL[m.type] || (m.localFilePath && existsSync(m.localFilePath))) {
+      out.push(m);
+      continue;
+    }
+    try {
+      const r = await Promise.race([
+        fetcher(m.chat_id, m.id),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), ATTACH_TIMEOUT_MS)),
+      ]);
+      const found = r && r.status === 200 && typeof r.body.path === "string" ? r.body.path : undefined;
+      out.push(found ? { ...m, localFilePath: found } : m);
+    } catch {
+      out.push(m);
+    }
+  }
+  return out;
+}
+
+export function messageLine(m: Message): string {
+  const label = MEDIA_LABEL[m.type];
   let body = (m.text || "").trim();
-  if (!body)
-    body =
-      m.type === "photo" || m.type === "multi_photo"
-        ? "[사진]"
-        : `[${m.type || "첨부"}]`;
   if (body.length > MAX_CHARS)
     body = body.slice(0, MAX_CHARS) + " …(이하 생략)";
+  if (label) {
+    // 경로가 있으면 세션이 Read 로 바로 열 수 있게 붙인다. 여러 장은 폴더 경로
+    const where = m.localFilePath ? `: ${m.localFilePath}` : " (받지 못함)";
+    const media = `[${label}${where}]`;
+    body = body && body !== label ? `${media} ${body}` : media;
+  } else if (!body) {
+    body = `[${m.type || "첨부"}]`;
+  }
   return `[${kstStamp(m.timestamp)}] ${m.is_from_me ? "나" : "고객"}: ${body}`;
 }
 
@@ -640,7 +683,8 @@ async function handleRow(row: AutoDispatchRow, now: Date): Promise<void> {
     const lastSent = lastSentDispatchAt(row.chat_id);
     const myLast = sliced[0]?.is_from_me ? Date.parse(sliced[0].timestamp) : 0;
     const pendingReply = lastSent !== null && myLast < Date.parse(lastSent);
-    const prompt = buildDispatchPrompt(mode, row, sliced, main, autoDeploy, related, { pendingReply, replyOnly });
+    const withFiles = await attachLocalPaths(sliced);
+    const prompt = buildDispatchPrompt(mode, row, withFiles, main, autoDeploy, related, { pendingReply, replyOnly });
     const r = await pasteInto(idle.target, prompt);
     if (r.ok) {
       finishAutoDispatch(
