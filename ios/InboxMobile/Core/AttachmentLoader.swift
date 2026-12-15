@@ -59,7 +59,7 @@ final class AttachmentLoader {
             )
         } catch {
             // 방을 떠나 끊긴 것(취소)은 실패로 치지 않는다
-            if !Self.isCancellation(error) { failedDownloads.insert(key) }
+            if !Task.isCancelled && !Self.isCancellation(error) { failedDownloads.insert(key) }
             throw error
         }
         guard let media = try? JSONDecoder().decode(DownloadedMedia.self, from: data) else {

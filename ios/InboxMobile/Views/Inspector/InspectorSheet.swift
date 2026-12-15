@@ -248,6 +248,15 @@ struct InspectorSheet: View {
         async let workResp = store.loadWork(chatId: room.id)
         var failed = false
         do {
+            let w = try await workResp
+            if !Task.isCancelled {
+                work = w.work
+                ready = true
+            }
+        } catch {
+            failed = true
+        }
+        do {
             // 대기 중인 메모 저장을 끝까지 기다린 뒤 받은 값. nil 이면(저장 실패·그사이 입력) 편집칸을 덮지 않는다
             let m = try await memoSaver.reload(current: { memo }) {
                 try await store.loadMemo(chatId: room.id)
@@ -256,15 +265,6 @@ struct InspectorSheet: View {
                 // reload 가 이 값을 불러온 값으로 기억해서 아래 대입으로 생기는 onChange 는 저장하지 않는다
                 memo = m
                 memoLoaded = true
-            }
-        } catch {
-            failed = true
-        }
-        do {
-            let w = try await workResp
-            if !Task.isCancelled {
-                work = w.work
-                ready = true
             }
         } catch {
             failed = true

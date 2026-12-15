@@ -245,6 +245,29 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertTrue(store.pendingRecentPhotos().isEmpty, "썸네일·받기에서 실패한 사진은 방 열 때 자동 받기에서 건너뛴다")
     }
 
+    func testLeavingRoomDuringDownloadIsNotRememberedAsFailed() async throws {
+        let store = makeStore()
+        let r = room()
+        StubProtocol.handler = { req in
+            if req.url?.path == ChatPaths.downloadPath {
+                Thread.sleep(forTimeInterval: 0.3)
+                return (200, Data(#"{"path":"/x/m1.jpg"}"#.utf8))
+            }
+            return (200, Self.photoPage)
+        }
+        store.user = admin
+        await store.loadMessages(room: r)
+        store.startAutoPhotoDownload(room: r)
+        let task = try XCTUnwrap(store.autoPhotoTask)
+        // 받기 요청이 실제로 나간 뒤 방을 떠난다
+        for _ in 0..<100 where count("POST", ChatPaths.downloadPath) == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(count("POST", ChatPaths.downloadPath), 1)
+        store.leaveRoom(r.id)
+        await task.value
+        XCTAssertFalse(store.attachments.autoDownloadFailed(chatId: r.id, messageId: "m1"), "방을 떠나 끊긴 받기는 실패가 아니다")
+        XCTAssertEqual(store.pendingRecentPhotos().map(\.id), ["m1"], "다시 들어오면 자동으로 받는다")
+    }
+
     func testCancelledDownloadIsNotRememberedAsFailed() {
         XCTAssertTrue(AttachmentLoader.isCancellation(CancellationError()))
         XCTAssertTrue(AttachmentLoader.isCancellation(URLError(.cancelled)))
