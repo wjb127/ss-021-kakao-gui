@@ -8,6 +8,7 @@ struct MoreView: View {
     @State private var saved = false
     @State private var settingsOpen = false
     @State private var webPage: WorkspaceWebPage?
+    @State private var queueOpen = false
 
     var body: some View {
         NavigationStack {
@@ -31,6 +32,8 @@ struct MoreView: View {
                 if store.isAdmin {
                     Section("관리") {
                         menuRow("설정…", symbol: "gearshape") { settingsOpen = true }
+                        menuRow(store.pendingSendQueueCount > 0 ? "보낼 문구 승인 (대기 \(store.pendingSendQueueCount))" : "보낼 문구 승인",
+                                symbol: "paperplane") { queueOpen = true }
                         menuRow("외부 알림 묶음 (크몽·숨고)", symbol: "bell.badge") {
                             store.inboxChannelRequest = .external
                             store.selectedTab = .inbox
@@ -67,6 +70,9 @@ struct MoreView: View {
             .onChange(of: baseURL) { _, _ in saved = false }
             .sheet(isPresented: Binding(get: { settingsOpen && store.isAdmin }, set: { settingsOpen = $0 })) {
                 DeskSettingsView().environmentObject(store)
+            }
+            .sheet(isPresented: Binding(get: { queueOpen && store.isAdmin }, set: { queueOpen = $0 })) {
+                SendQueueSheet().environmentObject(store)
             }
             .sheet(item: $webPage) { page in
                 WorkspacePageSheet(page: page).environmentObject(store)

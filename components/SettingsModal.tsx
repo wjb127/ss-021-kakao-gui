@@ -1,6 +1,7 @@
 "use client";
 
 // 설정 모달
+import { AgentTokenSection } from "./SendQueuePanel";
 import { useEffect, useRef, useState } from "react";
 
 interface Props {
@@ -344,6 +345,8 @@ export function SettingsModal({
                 </div>
               )}
             </div>
+
+            <AgentTokenSection />
 
             {/* 테스트 푸시 */}
             <button

@@ -14,6 +14,7 @@ import { AIPanel } from "@/components/AIPanel";
 import { BoardView } from "@/components/BoardView";
 import { CardView } from "@/components/CardView";
 import { SettingsModal } from "@/components/SettingsModal";
+import { SendQueuePanel } from "@/components/SendQueuePanel";
 import { NewChatModal } from "@/components/NewChatModal";
 import { RestoreModal } from "@/components/RestoreModal";
 import { useIsAdmin } from "@/components/TeamShell";
@@ -523,7 +524,8 @@ export default function Home() {
         />
         </div>
         <RefreshNotice text={chatsNotice} />
-        <SettingsModal
+        <SendQueuePanel />
+      <SettingsModal
           open={settingsOpen}
           onClose={() => setSettingsOpen(false)}
           defaultView={defaultView}
@@ -554,7 +556,8 @@ export default function Home() {
         />
         </div>
         <RefreshNotice text={chatsNotice} />
-        <SettingsModal
+        <SendQueuePanel />
+      <SettingsModal
           open={settingsOpen}
           onClose={() => setSettingsOpen(false)}
           defaultView={defaultView}
@@ -694,6 +697,7 @@ export default function Home() {
         />
       )}
 
+      <SendQueuePanel />
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}

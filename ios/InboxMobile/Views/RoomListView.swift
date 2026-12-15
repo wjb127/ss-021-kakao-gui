@@ -9,6 +9,7 @@ struct RoomListView: View {
     @State private var cached = RoomSnapshot()
     // 새 수동 대화 · 수동 대화 삭제 확인 (데스크 MainWindowView · RoomListView 알림창)
     @State private var newChatOpen = false
+    @State private var queueOpen = false
     @State private var newRoomName = ""
     @State private var deleteTarget: Room?
     // 외부 묶음 제목 바꾸기 · 합치기 대상 (데스크 RoomListView 알림창)
@@ -22,6 +23,26 @@ struct RoomListView: View {
         cached = RoomSnapshot(token: cached.token &+ 1, rooms: options.apply(store.rooms))
     }
 
+    /// AI 가 올린 보낼 문구가 있으면 목록 위에 띄운다 (누르면 승인 시트)
+    private var sendQueueBanner: some View {
+        let pending = store.pendingSendQueueCount
+        return Button { queueOpen = true } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "paperplane.fill")
+                Text(pending > 0 ? "보낼 문구 승인 대기 \(pending)건" : "보낼 문구 확인 필요 \(store.sendQueue.count)건")
+                    .font(.subheadline.weight(.semibold))
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(CraftTheme.accent)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("보낼 문구 승인")
+    }
+
     var body: some View {
         let rooms = cached.rooms
         // 외부 보기 = 크몽·숨고 알림 묶음(위) + 붙여넣어 만든 수동 대화 방(아래), 관리자만
@@ -30,6 +51,7 @@ struct RoomListView: View {
         NavigationStack(path: $store.inboxPath) {
             VStack(spacing: 0) {
                 if !store.issue.isEmpty { IssueBanner(text: store.issue) }
+                if store.isAdmin && !store.sendQueue.isEmpty { sendQueueBanner }
                 filterHeader
                 Rectangle().fill(CraftTheme.border).frame(height: 1)
                 List {
@@ -150,6 +172,9 @@ struct RoomListView: View {
             }
         } message: {
             Text("크몽 알림에는 보낸 사람이 없어 제목을 직접 달아 구분합니다.")
+        }
+        .sheet(isPresented: Binding(get: { queueOpen && store.isAdmin }, set: { queueOpen = $0 })) {
+            SendQueueSheet().environmentObject(store)
         }
         .sheet(item: $mergeTarget) { target in
             ExternalMergeSheet(target: target).environmentObject(store)

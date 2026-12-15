@@ -32,6 +32,7 @@ struct MainTabView: View {
             // 어느 탭에 있든 방 목록(안 읽음 배지·보드)을 먼저 한 번 받고 이후 15초마다 새로 받는다 (데스크와 같은 간격)
             while !Task.isCancelled {
                 await store.loadRooms()
+                await store.loadSendQueue()
                 try? await Task.sleep(for: .seconds(15))
                 if Task.isCancelled { break }
             }

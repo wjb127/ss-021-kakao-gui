@@ -54,6 +54,9 @@ final class MobileStore: ObservableObject {
     @Published var selectedExternal: Int?
     @Published private(set) var externalDetail: ExternalThreadDetail?
     @Published private(set) var externalDetailLoading = false
+    // 보낼 문구 승인 대기열 (관리자만). AI 가 올린 문구 — 보내기·고치기·버리기는 사람이 누를 때만 (Core/SendQueue.swift)
+    @Published var sendQueue: [SendQueueItem] = []
+    @Published var sendQueueSendEnabled = false
     /// 더보기의 '외부 알림 묶음' → 인박스 목록 채널을 외부로 바꿔 달라는 요청 (목록이 꺼내 쓴다)
     @Published var inboxChannelRequest: MessageChannel?
 
