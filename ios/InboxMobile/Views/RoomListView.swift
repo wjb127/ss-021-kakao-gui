@@ -11,6 +11,12 @@ struct RoomListView: View {
     @State private var newChatOpen = false
     @State private var newRoomName = ""
     @State private var deleteTarget: Room?
+    // 외부 묶음 제목 바꾸기 · 합치기 대상 (데스크 RoomListView 알림창)
+    @State private var renameTarget: ExternalThread?
+    @State private var renameText = ""
+    @State private var mergeTarget: ExternalThread?
+    /// 설정에서 단계 색을 바꾸면 행 아이콘 색을 바로 다시 그린다
+    @ObservedObject private var stageColors = StageColors.shared
 
     private func refreshRooms() {
         cached = RoomSnapshot(token: cached.token &+ 1, rooms: options.apply(store.rooms))
@@ -18,44 +24,85 @@ struct RoomListView: View {
 
     var body: some View {
         let rooms = cached.rooms
+        // 외부 보기 = 크몽·숨고 알림 묶음(위) + 붙여넣어 만든 수동 대화 방(아래), 관리자만
+        let externals = options.channel == .external && store.isAdmin
+            ? ExternalPaths.filter(store.externalThreads, query: options.query) : []
         NavigationStack(path: $store.inboxPath) {
             VStack(spacing: 0) {
                 if !store.issue.isEmpty { IssueBanner(text: store.issue) }
                 filterHeader
                 Rectangle().fill(CraftTheme.border).frame(height: 1)
-                List(rooms) { room in
-                    NavigationLink(value: room) {
-                        // Room 의 == 는 id 만 비교하므로 바뀌는 값은 따로 넘겨야 행이 다시 그려진다
-                        RoomRow(
-                            room: room,
-                            unread: room.unread_count,
-                            time: DateText.relative(room.last_message_at),
-                            stage: room.stageEnum,
-                            category: room.category
-                        )
+                List {
+                    ForEach(externals) { thread in
+                        Button {
+                            store.selectExternal(thread.id)
+                        } label: {
+                            HStack(spacing: 6) {
+                                ExternalThreadRow(thread: thread)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(CraftTheme.borderStrong)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu { externalMenu(thread) }
+                        .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+                        .listRowBackground(CraftTheme.sidebarBg)
+                        .listRowSeparatorTint(CraftTheme.border)
                     }
-                    .contextMenu { roomMenu(room) }
-                    .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
-                    .listRowBackground(CraftTheme.sidebarBg)
-                    .listRowSeparatorTint(CraftTheme.border)
+                    ForEach(rooms) { room in
+                        NavigationLink(value: room) {
+                            // Room 의 == 는 id 만 비교하므로 바뀌는 값은 따로 넘겨야 행이 다시 그려진다
+                            RoomRow(
+                                room: room,
+                                unread: room.unread_count,
+                                time: DateText.relative(room.last_message_at),
+                                stage: room.stageEnum,
+                                stageHex: stageColors.hex(for: room.stageEnum),
+                                category: room.category
+                            )
+                        }
+                        .contextMenu { roomMenu(room) }
+                        .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+                        .listRowBackground(CraftTheme.sidebarBg)
+                        .listRowSeparatorTint(CraftTheme.border)
+                    }
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .background(CraftTheme.sidebarBg)
                 .overlay {
-                    if rooms.isEmpty {
+                    if rooms.isEmpty && externals.isEmpty {
                         Text(options.channel == .external ? "열린 외부 알림이 없습니다" : "일치하는 대화가 없습니다")
                             .font(.system(size: 13))
                             .foregroundColor(CraftTheme.textMuted)
                     }
                 }
                 .scrollDismissesKeyboard(.immediately)
-                .refreshable { await store.loadRooms() }
+                .refreshable {
+                    await store.loadRooms()
+                    if options.channel == .external { await store.loadExternal() }
+                }
             }
             .background(CraftTheme.sidebarBg)
             .navigationTitle("인박스")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                // 서버 상태 점 (데스크 상단 서버 상태 캡슐). 누르면 다시 확인
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        Task { await store.pingServer() }
+                    } label: {
+                        Circle()
+                            .fill(store.serverState.connected ? CraftTheme.serverOk : CraftTheme.serverWarn)
+                            .frame(width: 9, height: 9)
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(store.serverState.statusText)
+                    .accessibilityHint("눌러서 다시 확인")
+                }
                 ToolbarItem(placement: .principal) {
                     HStack(spacing: 7) {
                         DeskMarkImage(size: 22, cornerRadius: 5)
@@ -75,6 +122,10 @@ struct RoomListView: View {
             .toolbarBackground(CraftTheme.titlebarBg, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .navigationDestination(for: Room.self) { ChatView(room: $0) }
+            // 외부 묶음 상세 (방 경로와 따로 잡는다. 완료하면 다음 묶음으로 바뀐다)
+            .navigationDestination(item: $store.selectedExternal) { id in
+                ExternalThreadView(threadId: id).id(id)
+            }
             // 15초 갱신은 하단 탭(MainTabView)이 맡는다. 다른 탭에 있어도 안 읽음 배지가 갱신되게
         }
         .alert("새 수동 대화 추가", isPresented: $newChatOpen) {
@@ -85,6 +136,22 @@ struct RoomListView: View {
                 newRoomName = ""
                 Task { await store.createManualChat(name) }
             }
+        }
+        .alert("묶음 제목 바꾸기", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
+            TextField("고객 이름 등", text: $renameText)
+            Button("취소", role: .cancel) { renameTarget = nil }
+            Button("저장") {
+                if let target = renameTarget {
+                    let title = renameText
+                    Task { await store.renameExternal(target.id, title: title) }
+                }
+                renameTarget = nil
+            }
+        } message: {
+            Text("크몽 알림에는 보낸 사람이 없어 제목을 직접 달아 구분합니다.")
+        }
+        .sheet(item: $mergeTarget) { target in
+            ExternalMergeSheet(target: target).environmentObject(store)
         }
         .alert("수동 대화를 삭제할까요?", isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } })) {
             Button("취소", role: .cancel) { deleteTarget = nil }
@@ -102,6 +169,7 @@ struct RoomListView: View {
                 initializedFilter = true
                 options.category = store.isAdmin ? .client : .all
             }
+            takeChannelRequest()
             refreshRooms()
         }
         .onChange(of: store.isAdmin) { _, isAdmin in
@@ -110,8 +178,46 @@ struct RoomListView: View {
                 if options.channel == .external { options.channel = .all }
             }
         }
+        // 더보기의 '외부 알림 묶음'
+        .onChange(of: store.inboxChannelRequest) { _, _ in takeChannelRequest() }
+        .onChange(of: options.channel) { _, channel in
+            // 외부 보기를 떠나면 열린 외부 묶음을 닫는다
+            if channel != .external && store.selectedExternal != nil { store.selectedExternal = nil }
+        }
+        // 외부 보기일 때만 /api/external 을 15초마다 읽는다 (관리자만). 상세를 밀어도 멈추지 않게 NavigationStack 바깥에 둔다
+        .task(id: options.channel == .external && store.isAdmin) {
+            guard options.channel == .external, store.isAdmin else { return }
+            while !Task.isCancelled {
+                await store.loadExternal()
+                try? await Task.sleep(for: .seconds(15))
+            }
+        }
         .onChange(of: options) { _, _ in refreshRooms() }
         .onChange(of: store.roomsVersion) { _, _ in refreshRooms() }
+    }
+
+    private func takeChannelRequest() {
+        guard let channel = store.inboxChannelRequest else { return }
+        store.inboxChannelRequest = nil
+        guard channel != .external || store.isAdmin else { return }
+        store.inboxPath = []
+        options.channel = channel
+    }
+
+    // MARK: 외부 묶음 길게 누르기 메뉴 (데스크 우클릭: 합치기 · 제목 바꾸기 · 완료)
+
+    @ViewBuilder
+    private func externalMenu(_ thread: ExternalThread) -> some View {
+        // 아이폰은 '열어 둔 묶음'이 목록 옆에 없어서, 이 묶음으로 다른 묶음을 골라 합쳐 넣는다
+        Button("다른 묶음 합쳐 넣기…") { mergeTarget = thread }
+        Button("제목 바꾸기…") {
+            renameText = thread.title
+            renameTarget = thread
+        }
+        Divider()
+        Button("완료") {
+            Task { await store.completeExternal(thread.id) }
+        }
     }
 
     // MARK: 방 길게 누르기 메뉴 (데스크 우클릭 메뉴: 분류 변경 · 진행 단계 이동 · 수동 대화 삭제, 관리자만)
@@ -277,11 +383,13 @@ private struct RoomRow: View {
     let unread: Int
     let time: String
     let stage: Stage
+    /// 단계 색 (설정에서 바꾼 색). 값으로 받아야 색만 바뀐 경우에도 다시 그려진다
+    let stageHex: UInt32
     let category: String?
 
     var body: some View {
         HStack(spacing: 10) {
-            let color = CraftTheme.stageColor(stage)
+            let color = CraftTheme.stageColor(hex: stageHex)
             Image(systemName: room.avatarSymbol)
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundColor(color)

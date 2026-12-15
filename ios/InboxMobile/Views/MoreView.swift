@@ -1,10 +1,13 @@
 import SwiftUI
 
-/// 더보기 탭: 계정 · 맥 서버 주소 · 로그아웃 (설정 전체·외부 알림·웹 페이지는 다음 묶음)
+/// 더보기 탭 (데스크 상단 … 메뉴): 계정 · 설정(관리자) · 외부 알림 묶음(관리자) · 웹 페이지(요청 목록 · 내 계정 · 팀 관리) ·
+/// 맥 서버 주소 · 로그아웃
 struct MoreView: View {
     @EnvironmentObject var store: MobileStore
     @State private var baseURL = ""
     @State private var saved = false
+    @State private var settingsOpen = false
+    @State private var webPage: WorkspaceWebPage?
 
     var body: some View {
         NavigationStack {
@@ -22,6 +25,22 @@ struct MoreView: View {
                                     .foregroundColor(CraftTheme.textSecondary)
                             }
                         }
+                    }
+                }
+                // 관리자 전용 (데스크 … 메뉴의 설정·팀 관리, 채널 메뉴의 외부)
+                if store.isAdmin {
+                    Section("관리") {
+                        menuRow("설정…", symbol: "gearshape") { settingsOpen = true }
+                        menuRow("외부 알림 묶음 (크몽·숨고)", symbol: "bell.badge") {
+                            store.inboxChannelRequest = .external
+                            store.selectedTab = .inbox
+                        }
+                        menuRow(WorkspaceWebPage.admin.title, symbol: "person.3") { webPage = .admin }
+                    }
+                }
+                Section("웹 페이지") {
+                    ForEach(WorkspaceWebPage.allCases.filter { !$0.adminOnly }) { page in
+                        menuRow(page.title, symbol: page == .requests ? "tray.full" : "person.crop.circle") { webPage = page }
                     }
                 }
                 ServerAddressSection(baseURL: $baseURL)
@@ -46,8 +65,28 @@ struct MoreView: View {
             .toolbarBackground(.visible, for: .navigationBar)
             .onAppear { baseURL = store.api.baseURL }
             .onChange(of: baseURL) { _, _ in saved = false }
+            .sheet(isPresented: Binding(get: { settingsOpen && store.isAdmin }, set: { settingsOpen = $0 })) {
+                DeskSettingsView().environmentObject(store)
+            }
+            .sheet(item: $webPage) { page in
+                WorkspacePageSheet(page: page).environmentObject(store)
+            }
         }
         .toolbarBackground(CraftTheme.titlebarBg, for: .tabBar)
         .toolbarBackground(.visible, for: .tabBar)
+    }
+
+    private func menuRow(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Label(title, systemImage: symbol)
+                    .foregroundColor(CraftTheme.textPrimary)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(CraftTheme.textMuted)
+            }
+            .contentShape(Rectangle())
+        }
     }
 }

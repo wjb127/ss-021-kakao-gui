@@ -84,8 +84,22 @@ enum CraftTheme {
         return avatarTones[sum % avatarTones.count]
     }
 
-    /// 단계 색 (이번 묶음은 기본 색만. 색 설정은 설정 묶음에서)
-    static func stageColor(_ stage: Stage) -> Color { Color(hex: stage.defaultColorHex) }
+    /// 단계 색: 설정에서 바꾼 색(이 기기에만 저장), 없으면 기본색. 쓰는 화면은 StageColors.shared 를 관찰해야 바로 바뀐다
+    static func stageColor(_ stage: Stage) -> Color { Color(hex: StageColors.shared.hex(for: stage)) }
+    static func stageColor(hex: UInt32) -> Color { Color(hex: hex) }
+
+    // 서버 상태 점 (데스크 상단 캡슐: 연결 초록, 그 밖 주황)
+    static let serverOk = Color(hex: 0x22C55E)
+    static let serverWarn = Color(hex: 0xF59E0B)
+
+    /// 외부 알림 묶음 채널 색 (데스크 ExternalThread.channelColor)
+    static func externalChannelColor(_ channel: String) -> Color {
+        switch channel {
+        case "kmong": return Color(hex: 0xD97706)
+        case "soomgo": return Color(hex: 0x0D9488)
+        default: return textSecondary
+        }
+    }
 
     /// 채널 배지 바탕색 (데스크 MessageChannel.color)
     static func channelColor(_ channel: MessageChannel) -> Color {

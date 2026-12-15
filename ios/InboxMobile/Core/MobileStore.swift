@@ -38,6 +38,17 @@ final class MobileStore: ObservableObject {
     /// 동기화 대기 다시 읽기 간격 (데스크 2초, 테스트는 짧게)
     var syncPollInterval: Duration = .seconds(2)
 
+    /// 인박스 머리의 서버 연결 점 (데스크 상단 서버 상태 캡슐)
+    @Published private(set) var serverState: ServerState = .checking
+
+    // 외부 알림 묶음 (크몽·숨고, 관리자만). 데스크처럼 열린 묶음 목록 · 연 묶음 · 그 상세
+    @Published private(set) var externalThreads: [ExternalThread] = []
+    @Published var selectedExternal: Int?
+    @Published private(set) var externalDetail: ExternalThreadDetail?
+    @Published private(set) var externalDetailLoading = false
+    /// 더보기의 '외부 알림 묶음' → 인박스 목록 채널을 외부로 바꿔 달라는 요청 (목록이 꺼내 쓴다)
+    @Published var inboxChannelRequest: MessageChannel?
+
     init(api: APIClient = APIClient(), attachments: AttachmentLoader? = nil) {
         self.api = api
         self.attachments = attachments ?? AttachmentLoader(api: api)
@@ -71,8 +82,10 @@ final class MobileStore: ObservableObject {
         defer { restoring = false }
         do {
             user = try await api.get(Identity.self, "/api/auth/me").user
+            setServerState(.connected)
             await loadRooms()
         } catch {
+            setServerState(ServerState.from(error))
             if (error as? APIError) == .unauthorized {
                 user = nil
                 // 만료된 세션으로 켠 경우에도 고객 사진이 기기에 남지 않게 첨부 캐시를 지운다
@@ -148,10 +161,30 @@ final class MobileStore: ObservableObject {
         do {
             rooms = try await api.get([Room].self, "/api/chats")
             roomsVersion &+= 1
+            setServerState(.connected)
             clearIssue()
         } catch {
+            setServerState(ServerState.from(error))
             handle(error)
         }
+    }
+
+    private func setServerState(_ state: ServerState) {
+        if serverState != state { serverState = state }
+    }
+
+    /// 서버 상태 점을 누르면 다시 확인한다 (데스크 새로고침 버튼: 핑 → 목록). 결과는 토스트로
+    func pingServer() async {
+        setServerState(.checking)
+        do {
+            _ = try await api.data("/api/auth/me", timeout: 10)
+            setServerState(.connected)
+            await loadRooms()
+        } catch {
+            setServerState(ServerState.from(error))
+            if (error as? APIError) == .unauthorized { handle(error); return }
+        }
+        showToast(serverState.statusText, style: serverState.connected ? .success : .error)
     }
 
     static func messagesPath(room: Room, before: Entry?, limit: Int, sync: Bool = true) -> String {
@@ -453,6 +486,11 @@ final class MobileStore: ObservableObject {
             jumpNonce += 1
             jumpRequest = JumpRequest(roomId: room.id, messageId: messageId, nonce: jumpNonce)
         }
+        // 외부 묶음 화면이 열려 있으면 닫고 방을 연다 (데스크: 방 선택과 외부 선택은 동시에 잡히지 않음)
+        if selectedExternal != nil {
+            selectedExternal = nil
+            externalDetail = nil
+        }
         if inboxPath.last?.id != room.id || inboxPath.count != 1 { inboxPath = [room] }
         selectedTab = .inbox
     }
@@ -468,6 +506,11 @@ final class MobileStore: ObservableObject {
         inboxPath = []
         jumpRequest = nil
         selectedTab = .inbox
+        externalThreads = []
+        selectedExternal = nil
+        externalDetail = nil
+        externalDetailLoading = false
+        inboxChannelRequest = nil
     }
 
     /// 로그인 만료는 로그아웃 처리 후 다시 던진다
@@ -580,5 +623,139 @@ final class MobileStore: ObservableObject {
     func mappingPrompt(room: Room) async throws -> String {
         struct PromptResponse: Decodable { let prompt: String }
         return try await call { try await api.get(PromptResponse.self, WorkPaths.mappingPrompt(chatId: room.id, name: room.name)) }.prompt
+    }
+
+    // MARK: 설정 (데스크 DeskSettings. GET member · POST admin)
+
+    /// 설정 화면이 쓰는 키만 남긴다
+    func loadSettings() async throws -> [String: String] {
+        SettingsPaths.filtered(try await call { try await api.get([String: String].self, SettingsPaths.settingsPath) })
+    }
+
+    func saveSettings(_ values: [String: String]) async throws {
+        _ = try await call { try await api.data(SettingsPaths.settingsPath, body: values) }
+    }
+
+    /// 텔레그램 채팅 ID 감지 (서버가 감지한 값을 바로 저장하고 돌려준다)
+    func telegramInit() async throws -> String {
+        struct Result: Decodable { let chatId: String }
+        return try await call { try await api.post(Result.self, SettingsPaths.telegramInitPath, body: [:]) }.chatId
+    }
+
+    /// 테스트 알림. 서버 응답 ok
+    func testPush() async throws -> Bool {
+        try await call { try await api.post([String: Bool].self, SettingsPaths.testPushPath, body: [:]) }["ok"] == true
+    }
+
+    // MARK: 외부 알림 묶음 (데스크 InboxStore loadExternal · loadExternalDetail · completeExternal · mergeExternal · renameExternal)
+
+    /// 열린 묶음 목록. 관리자만 부른다. 실패는 오류 띠 대신 토스트로만 (카톡 목록은 건드리지 않음)
+    func loadExternal() async {
+        guard isAdmin else {
+            if !externalThreads.isEmpty { externalThreads = [] }
+            return
+        }
+        do {
+            let list = try await call { try await api.get(ExternalThreadList.self, ExternalPaths.path) }
+            if list.threads != externalThreads { externalThreads = list.threads }
+        } catch {
+            if !Task.isCancelled && (error as? APIError) != .unauthorized {
+                showToast("외부 알림을 불러오지 못했습니다: \(error.localizedDescription)", style: .error)
+            }
+        }
+    }
+
+    func selectExternal(_ id: Int) {
+        if selectedExternal != id { externalDetail = nil }
+        selectedExternal = id
+    }
+
+    /// 묶음 상세. 응답이 오는 사이 다른 묶음을 고르면 버린다. 묶음이 사라졌으면(404) 선택을 풀고 목록을 다시 읽는다
+    func loadExternalDetail(_ id: Int, showSpinner: Bool = false) async {
+        guard isAdmin else { return }
+        if showSpinner { externalDetailLoading = true }
+        defer { if selectedExternal == id { externalDetailLoading = false } }
+        do {
+            let detail = try await call { try await api.get(ExternalThreadDetail.self, ExternalPaths.detail(id)) }
+            guard selectedExternal == id, !Task.isCancelled else { return }
+            externalDetail = detail
+        } catch {
+            guard selectedExternal == id, !Task.isCancelled, (error as? APIError) != .unauthorized else { return }
+            if let api = error as? APIError, case .server(404, _) = api {
+                selectedExternal = nil
+                externalDetail = nil
+                await loadExternal()
+            } else {
+                showToast("외부 알림을 불러오지 못했습니다: \(error.localizedDescription)", style: .error)
+            }
+        }
+    }
+
+    /// 완료 처리. 연 묶음을 완료했으면 목록의 다음 묶음을 연다 (없으면 목록으로)
+    func completeExternal(_ id: Int) async {
+        do {
+            _ = try await call { try await api.data(ExternalPaths.path, body: ExternalPaths.completeBody(id)) }
+            let wasSelected = selectedExternal == id
+            let oldIndex = externalThreads.firstIndex { $0.id == id }
+            await loadExternal()
+            if wasSelected && selectedExternal == id {
+                if let next = ExternalPaths.next(after: id, oldIndex: oldIndex, remaining: externalThreads) {
+                    selectExternal(next)
+                } else {
+                    selectedExternal = nil
+                    externalDetail = nil
+                }
+            }
+            showToast("완료 처리했습니다")
+        } catch {
+            if (error as? APIError) != .unauthorized { showToast(error.localizedDescription, style: .error) }
+        }
+    }
+
+    /// 고른 묶음들(sourceIds)의 메시지를 target 으로 옮긴다. 합친 뒤 target 을 연다
+    func mergeExternal(into targetId: Int, from sourceIds: [Int]) async {
+        let sources = sourceIds.filter { $0 != targetId }
+        guard !sources.isEmpty else { return }
+        do {
+            _ = try await call { try await api.data(ExternalPaths.path, body: ExternalPaths.mergeBody(targetId: targetId, sourceIds: sources)) }
+            await loadExternal()
+            selectExternal(targetId)
+            await loadExternalDetail(targetId)
+            showToast("묶음을 합쳤습니다")
+        } catch {
+            if (error as? APIError) != .unauthorized { showToast(error.localizedDescription, style: .error) }
+        }
+    }
+
+    /// 제목 바꾸기 (고객 이름을 달아 구분하는 용도). 빈 제목은 보내지 않는다
+    func renameExternal(_ id: Int, title: String) async {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        do {
+            _ = try await call { try await api.data(ExternalPaths.path, body: ExternalPaths.renameBody(id, title: trimmed)) }
+            await loadExternal()
+            if selectedExternal == id { await loadExternalDetail(id) }
+            showToast("제목을 바꿨습니다")
+        } catch {
+            if (error as? APIError) != .unauthorized { showToast(error.localizedDescription, style: .error) }
+        }
+    }
+
+    // MARK: 대화 복원 (데스크 RestoreChatSheet, admin)
+
+    /// 붙여넣은 크몽 대화를 복원하고 복원한 메시지 수를 돌려준다.
+    /// '교체'는 이전 메시지가 남아 보이지 않게 이 방 화면을 비운 뒤 다시 읽는다
+    func restoreChat(room: Room, rawText: String, mode: String) async throws -> Int {
+        struct Resp: Decodable { let count: Int; let skipped: Int? }
+        let res = try await call { try await api.post(Resp.self, RestorePaths.path, body: RestorePaths.body(chatId: room.id, rawText: rawText, mode: mode), timeout: 60) }
+        if currentRoomID == room.id {
+            if mode == "replace" {
+                entries = []
+                hasMore = false
+                totalMessages = 0
+            }
+            await loadMessages(room: room)
+        }
+        return res.count
     }
 }

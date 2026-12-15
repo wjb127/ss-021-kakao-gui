@@ -3,6 +3,8 @@ import SwiftUI
 /// 할 일 탭 (데스크 TasksView): 대화방별 응대일 · 마감일 · 체크리스트 통합. 누르면 그 방 대화창
 struct TasksTabView: View {
     @EnvironmentObject var store: MobileStore
+    /// 설정에서 단계 색을 바꾸면 바로 다시 그린다
+    @ObservedObject private var stageColors = StageColors.shared
     @State private var today = ""
     @State private var tasks: [TaskAgendaItem] = []
     @State private var loading = false

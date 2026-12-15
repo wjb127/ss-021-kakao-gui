@@ -12,6 +12,8 @@ struct ChatView: View {
     @State private var sendWarning = ""
     /// 정보 시트 (데스크 오른쪽 패널: 자동 처리 · 할 일 · 메모)
     @State private var showInfo = false
+    /// 외부 대화 붙여넣기 복원 시트 (관리자만, 데스크 머리 '복원' 버튼)
+    @State private var restoreOpen = false
     /// store.entries 가 바뀔 때만 다시 계산한다 (body 마다 날짜 파싱 방지)
     @State private var rows: [ChatRow] = []
     /// 맨 아래 표식이 보이는지. 위로 올려 읽는 중이면 새 메시지가 와도 끌어내리지 않는다
@@ -106,6 +108,9 @@ struct ChatView: View {
                     jump(to: messageId)
                 }
             }
+        }
+        .sheet(isPresented: $restoreOpen) {
+            RestoreChatSheet(room: room).environmentObject(store)
         }
         .fullScreenCover(item: $presenter.gallery) { item in
             PhotoGalleryView(item: item).environmentObject(store)
@@ -296,6 +301,16 @@ struct ChatView: View {
                     Task { await store.loadMessages(room: room) }
                 } label: {
                     Label("새로고침", systemImage: "arrow.clockwise")
+                }
+            }
+            // 크몽 등 외부 대화 붙여넣기 복원 (데스크와 같은 조건: 관리자)
+            if store.isAdmin {
+                Section {
+                    Button {
+                        restoreOpen = true
+                    } label: {
+                        Label("복원", systemImage: "square.and.arrow.down.on.square")
+                    }
                 }
             }
         } label: {

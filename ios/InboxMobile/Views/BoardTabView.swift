@@ -4,6 +4,8 @@ import SwiftUI
 /// 카드를 누르면 인박스 대화창, 길게 누르면 단계 이동 · 같은 단계 안 위/아래 이동 (관리자만)
 struct BoardTabView: View {
     @EnvironmentObject var store: MobileStore
+    /// 설정에서 단계 색을 바꾸면 바로 다시 그린다
+    @ObservedObject private var stageColors = StageColors.shared
     @AppStorage("mobile.boardStage") private var stageRaw = Stage.new.rawValue
 
     private var stage: Stage { Stage(rawValue: stageRaw) ?? .new }
@@ -110,6 +112,8 @@ struct BoardTabView: View {
 /// 보드 카드 (데스크 BoardCardView): 이름 · 안 읽음 / 미리보기 / 메모 펼치기 / 인원 · 시간
 private struct BoardCard: View {
     @EnvironmentObject var store: MobileStore
+    /// 설정에서 단계 색을 바꾸면 바로 다시 그린다
+    @ObservedObject private var stageColors = StageColors.shared
     let room: Room
     // Room == 는 id 만 비교하므로 바뀌는 값은 따로 받는다
     let unread: Int
