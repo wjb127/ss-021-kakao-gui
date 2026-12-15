@@ -158,7 +158,7 @@ struct SearchTabView: View {
     }
 
     private func roomName(_ chatId: String) -> String {
-        store.rooms.first(where: { $0.id == chatId })?.name ?? chatId
+        store.roomSummary.byID[chatId]?.name ?? chatId
     }
 
     private func sectionHeader(_ title: String) -> some View {

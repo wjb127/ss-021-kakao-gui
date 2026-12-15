@@ -318,6 +318,8 @@ final class MobileStoreTests: XCTestCase {
 
     func testLoadRoomsBumpsVersionEvenWhenIdsSame() async {
         let store = makeStore()
+        // 목록은 로그인 상태에서만 넣는다
+        store.user = Identity.User(id: "1", username: "a", displayName: nil, role: "admin")
         StubProtocol.handler = { _ in (200, Data(#"[{"id":"1","display_name":"가","category":"client","member_count":2,"unread_count":0}]"#.utf8)) }
         await store.loadRooms()
         let first = store.roomsVersion

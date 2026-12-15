@@ -10,7 +10,13 @@ import UIKit
 final class AttachmentLoader {
     enum LoadError: LocalizedError {
         case noSource
-        var errorDescription: String? { "원본 링크가 없어 받을 수 없어요" }
+        case autoFailed
+        var errorDescription: String? {
+            switch self {
+            case .noSource: return "원본 링크가 없어 받을 수 없어요"
+            case .autoFailed: return "받기에 실패했어요 · 다시 받기를 눌러 주세요"
+            }
+        }
     }
 
     /// 말풍선 썸네일 최대 변 (데스크 MediaRenderer 와 같음)
@@ -29,6 +35,9 @@ final class AttachmentLoader {
     private var counts: [String: Int] = [:]
     /// 같은 파일을 동시에 두 번 받지 않게 진행 중 요청을 묶는다
     private var inflight: [String: Task<URL?, Error>] = [:]
+    /// 받기가 실패한 첨부 ("chatId|messageId"). 세션 동안 썸네일·방 열 때 자동 받기가 다시 서버에 받기를 시키지 않는다.
+    /// 사용자가 '다운로드·다시 다운로드'를 눌러 성공하면 지운다
+    private var failedDownloads: Set<String> = []
 
     init(api: APIClient, directory: URL? = nil) {
         self.api = api
@@ -40,14 +49,24 @@ final class AttachmentLoader {
 
     /// 서버에 받기를 시킨다 (맥 ~/Downloads/kakao-inbox). force 면 다시 받고 앱 캐시도 비운다
     func download(chatId: String, messageId: String, force: Bool = false, timeout: TimeInterval = 180) async throws -> DownloadedMedia {
-        let data = try await api.data(
-            ChatPaths.downloadPath,
-            body: ChatPaths.downloadBody(chatId: chatId, messageId: messageId, force: force),
-            timeout: timeout
-        )
+        let key = "\(chatId)|\(messageId)"
+        let data: Data
+        do {
+            data = try await api.data(
+                ChatPaths.downloadPath,
+                body: ChatPaths.downloadBody(chatId: chatId, messageId: messageId, force: force),
+                timeout: timeout
+            )
+        } catch {
+            // 방을 떠나 끊긴 것(취소)은 실패로 치지 않는다
+            if !Self.isCancellation(error) { failedDownloads.insert(key) }
+            throw error
+        }
         guard let media = try? JSONDecoder().decode(DownloadedMedia.self, from: data) else {
+            failedDownloads.insert(key)
             throw APIError.server(0, "응답 형식이 달라요")
         }
+        if media.partial == true { failedDownloads.insert(key) } else { failedDownloads.remove(key) }
         // 이미 받아 둔 첨부는 {path, cached:true} 뿐이라 paths 가 없을 수 있다
         if let n = media.paths?.count ?? media.count, n > 0 { counts[messageId] = n }
         if force { removeCached(chatId: chatId, messageId: messageId) }
@@ -67,15 +86,27 @@ final class AttachmentLoader {
         entry.attachmentCount == 0 && counts[entry.id] == nil && entry.type == "multi_photo"
     }
 
+    /// 이번 세션에 받기가 실패한 첨부인지 (자동 받기가 건너뛴다)
+    func autoDownloadFailed(chatId: String, messageId: String) -> Bool {
+        failedDownloads.contains("\(chatId)|\(messageId)")
+    }
+
+    nonisolated static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let url = error as? URLError, url.code == .cancelled { return true }
+        return false
+    }
+
     /// index 번째 파일의 캐시 경로. nil 이면 그 index 는 없다(여러 장의 끝).
-    /// 서버가 404 면(아직 안 받음) 받기를 한 번만 시키고 다시 받는다
-    func file(chatId: String, entry: Entry, index: Int) async throws -> URL? {
+    /// 서버가 404 면(아직 안 받음) 받기를 한 번만 시키고 다시 받는다.
+    /// auto(말풍선 썸네일)면 이번 세션에 받기가 실패한 첨부는 받기를 다시 시키지 않는다
+    func file(chatId: String, entry: Entry, index: Int, auto: Bool = false) async throws -> URL? {
         if let hit = cachedFile(chatId: chatId, messageId: entry.id, index: index) { return hit }
         let key = "\(chatId)|\(entry.id)|\(index)"
         if let running = inflight[key] { return try await running.value }
         let task = Task<URL?, Error> { [weak self] in
             guard let self else { return nil }
-            return try await self.fetch(chatId: chatId, entry: entry, index: index)
+            return try await self.fetch(chatId: chatId, entry: entry, index: index, auto: auto)
         }
         inflight[key] = task
         defer { inflight[key] = nil }
@@ -83,12 +114,12 @@ final class AttachmentLoader {
     }
 
     /// 앞에서부터 limit 장까지 받는다
-    func files(chatId: String, entry: Entry, limit: Int = .max) async throws -> [URL] {
+    func files(chatId: String, entry: Entry, limit: Int = .max, auto: Bool = false) async throws -> [URL] {
         let probe = shouldProbe(entry)
         var out: [URL] = []
         var index = 0
         while index < min(limit, probe ? Self.probeLimit : expectedCount(entry)) {
-            guard let url = try await file(chatId: chatId, entry: entry, index: index) else { break }
+            guard let url = try await file(chatId: chatId, entry: entry, index: index, auto: auto) else { break }
             out.append(url)
             index += 1
         }
@@ -96,7 +127,7 @@ final class AttachmentLoader {
         return out
     }
 
-    private func fetch(chatId: String, entry: Entry, index: Int) async throws -> URL? {
+    private func fetch(chatId: String, entry: Entry, index: Int, auto: Bool) async throws -> URL? {
         let path = ChatPaths.attachment(chatId: chatId, messageId: entry.id, index: index)
         do {
             return try await save(api.download(path, timeout: 180), chatId: chatId, entry: entry, index: index)
@@ -104,11 +135,15 @@ final class AttachmentLoader {
             // 두 번째 장부터의 404 는 '끝'으로 본다 (받기를 다시 시키면 무한 반복)
             if index > 0 { return nil }
             guard entry.hasDownloadUrl || entry.isDownloaded else { throw LoadError.noSource }
+            // 썸네일이 화면에 다시 나올 때마다 실패한 받기를 반복하지 않는다
+            if auto && autoDownloadFailed(chatId: chatId, messageId: entry.id) { throw LoadError.autoFailed }
             let media = try await download(chatId: chatId, messageId: entry.id)
             if media.partial == true { throw APIError.server(0, "일부만 받았어요 · 다시 받기를 눌러 주세요") }
             do {
                 return try await save(api.download(path, timeout: 180), chatId: chatId, entry: entry, index: index)
             } catch APIError.server(404, _) {
+                // 받기는 됐다는데 여전히 없으면 실패로 기억한다
+                failedDownloads.insert("\(chatId)|\(entry.id)")
                 return nil
             }
         }
@@ -164,6 +199,7 @@ final class AttachmentLoader {
         for task in inflight.values { task.cancel() }
         inflight = [:]
         counts = [:]
+        failedDownloads = []
         thumbs = ImageLRU(limit: thumbs.limit)
         try? FileManager.default.removeItem(at: directory)
     }
@@ -177,7 +213,7 @@ final class AttachmentLoader {
 
     /// 말풍선 썸네일: 앞 4장과 전체 장수 (여러 장은 2×2 그리드 + "+N")
     func thumbnails(chatId: String, entry: Entry) async throws -> (images: [UIImage], total: Int) {
-        let urls = try await files(chatId: chatId, entry: entry, limit: 4)
+        let urls = try await files(chatId: chatId, entry: entry, limit: 4, auto: true)
         var images: [UIImage] = []
         for (index, url) in urls.enumerated() {
             let key = "\(chatId)|\(entry.id)|\(index)"

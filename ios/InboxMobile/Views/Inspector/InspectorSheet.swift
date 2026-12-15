@@ -188,8 +188,10 @@ struct InspectorSheet: View {
                     .buttonStyle(.plain)
                     .font(.system(size: 12))
                     .foregroundColor(CraftTheme.textSecondary)
+                    .disabled(!ready || workBusy)
                     if item.sourceId != nil {
                         Button("해제") {
+                            guard ready, !workBusy else { return }
                             if let idx = work.items.firstIndex(where: { $0.id == item.id }) {
                                 work.items[idx].sourceId = nil
                                 Task { await saveWork() }
@@ -198,6 +200,7 @@ struct InspectorSheet: View {
                         .buttonStyle(.plain)
                         .font(.system(size: 12))
                         .foregroundColor(CraftTheme.textMuted)
+                        .disabled(!ready || workBusy)
                     }
                 }
             }
@@ -241,22 +244,32 @@ struct InspectorSheet: View {
     private func loadRoomInspector() async {
         ready = false
         workNotice = ""
-        memoLoaded = false
+        // 새로고침이어도 편집칸은 그대로 둔다 (입력 중인 글을 서버 값으로 덮지 않음)
+        async let workResp = store.loadWork(chatId: room.id)
+        var failed = false
         do {
-            async let workResp = store.loadWork(chatId: room.id)
-            async let memoText = store.loadMemo(chatId: room.id)
-            let w = try await workResp
-            let m = try await memoText
-            guard !Task.isCancelled else { return }
-            work = w.work
-            ready = true
-            // 불러온 값을 넣는 변경은 저장하지 않게 먼저 알린다
-            memoSaver.loaded(m)
-            memo = m
-            memoLoaded = true
+            // 대기 중인 메모 저장을 끝까지 기다린 뒤 받은 값. nil 이면(저장 실패·그사이 입력) 편집칸을 덮지 않는다
+            let m = try await memoSaver.reload(current: { memo }) {
+                try await store.loadMemo(chatId: room.id)
+            }
+            if let m, !Task.isCancelled {
+                // reload 가 이 값을 불러온 값으로 기억해서 아래 대입으로 생기는 onChange 는 저장하지 않는다
+                memo = m
+                memoLoaded = true
+            }
         } catch {
-            if !Task.isCancelled { workNotice = "불러오기 실패" }
+            failed = true
         }
+        do {
+            let w = try await workResp
+            if !Task.isCancelled {
+                work = w.work
+                ready = true
+            }
+        } catch {
+            failed = true
+        }
+        if failed && !Task.isCancelled { workNotice = "불러오기 실패" }
     }
 
     private func saveWork() async {
@@ -289,6 +302,8 @@ struct InspectorSheet: View {
     }
 
     private func assignSource(itemId: String, messageId: String) {
+        // 저장 중에 고른 연결은 저장 결과가 덮으므로 받지 않는다
+        guard ready, !workBusy else { sourceTarget = nil; return }
         if let idx = work.items.firstIndex(where: { $0.id == itemId }) {
             work.items[idx].sourceId = messageId
             Task { await saveWork() }

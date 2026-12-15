@@ -16,9 +16,17 @@ final class MobileStore: ObservableObject {
     static let sendPath = "/api/send-message"
 
     let api: APIClient
-    @Published var user: Identity.User?
+    @Published var user: Identity.User? {
+        didSet { if oldValue?.role != user?.role { roomSummary = RoomSummary(rooms, admin: isAdmin) } }
+    }
     @Published var restoring = true
-    @Published var rooms: [Room] = []
+    /// 바뀔 때마다 파생값(안 읽음 합계·보드 칸·id 사전)을 한 번만 다시 계산한다
+    @Published var rooms: [Room] = [] {
+        didSet { roomSummary = RoomSummary(rooms, admin: isAdmin) }
+    }
+    /// rooms 에서 한 번 계산해 둔 값. 화면은 body 마다 거르고 정렬하지 않고 이것을 쓴다.
+    /// rooms 발행으로 이미 다시 그려지므로 따로 발행하지 않는다
+    private(set) var roomSummary = RoomSummary([], admin: false)
     @Published var entries: [Entry] = []
     @Published var hasMore = false
     /// 대화창 머리의 "메시지 N개" (서버 total, 없으면 불러온 수)
@@ -159,11 +167,15 @@ final class MobileStore: ObservableObject {
 
     func loadRooms() async {
         do {
-            rooms = try await api.get([Room].self, "/api/chats")
+            let list = try await api.get([Room].self, "/api/chats")
+            // 그사이 로그아웃했거나(세션 만료 포함) 취소됐으면 비운 목록을 되살리지 않는다
+            guard user != nil, !Task.isCancelled else { return }
+            rooms = list
             roomsVersion &+= 1
             setServerState(.connected)
             clearIssue()
         } catch {
+            guard !Task.isCancelled else { return }
             setServerState(ServerState.from(error))
             handle(error)
         }
@@ -358,14 +370,18 @@ final class MobileStore: ObservableObject {
     }
 
     /// 방을 열 때 최근 사진을 조용히 받는다 (데스크 autoDownloadRecentPhotos). 이미 도는 중이면 그대로 둔다
-    private var autoPhotoTask: Task<Void, Never>?
+    private(set) var autoPhotoTask: Task<Void, Never>?
     private var autoPhotoRoom: String?
+    /// 작업마다 올리는 번호. 취소된 이전 작업이 끝나며 새 작업 표시를 지우지 않게 자기 번호일 때만 비운다
+    private var autoPhotoGeneration = 0
     private var autoTried: Set<String> = []
 
-    /// 최근 30개 중 아직 안 받은 사진 (이미 시도한 것은 뺀다)
+    /// 최근 30개 중 아직 안 받은 사진 (이미 시도한 것, 이번 세션에 자동 받기가 실패한 것은 뺀다)
     func pendingRecentPhotos() -> [Entry] {
-        Array(entries.suffix(30)).filter {
+        let chatId = currentRoomID ?? ""
+        return Array(entries.suffix(30)).filter {
             $0.isPhoto && !$0.isDownloaded && $0.hasDownloadUrl && !autoTried.contains($0.id)
+                && !attachments.autoDownloadFailed(chatId: chatId, messageId: $0.id)
         }
     }
 
@@ -373,11 +389,14 @@ final class MobileStore: ObservableObject {
         if autoPhotoTask != nil && autoPhotoRoom == room.id { return }
         guard !pendingRecentPhotos().isEmpty else { return }
         autoPhotoTask?.cancel()
+        autoPhotoGeneration &+= 1
+        let generation = autoPhotoGeneration
         autoPhotoRoom = room.id
         autoPhotoTask = Task { [weak self] in
             await self?.runAutoPhotoDownload(room: room)
-            self?.autoPhotoTask = nil
-            self?.autoPhotoRoom = nil
+            guard let self, self.autoPhotoGeneration == generation else { return }
+            self.autoPhotoTask = nil
+            self.autoPhotoRoom = nil
         }
     }
 
@@ -386,9 +405,28 @@ final class MobileStore: ObservableObject {
         while let entry = pendingRecentPhotos().last {
             guard !Task.isCancelled, currentRoomID == room.id, user != nil else { return }
             autoTried.insert(entry.id)
-            guard let media = try? await attachments.download(chatId: room.id, messageId: entry.id, timeout: 60),
-                  media.partial != true else { continue }
+            let media = try? await attachments.download(chatId: room.id, messageId: entry.id, timeout: 60)
+            if Task.isCancelled {
+                // 방을 떠나 끊긴 것은 시도로 치지 않는다 (다시 들어오면 받는다)
+                autoTried.remove(entry.id)
+                return
+            }
+            guard let media, media.partial != true else { continue }
             updateAttachmentPath(roomId: room.id, messageId: entry.id, path: media.path)
+        }
+    }
+
+    // MARK: 방 떠나기
+
+    /// 대화창이 화면에서 사라질 때 (뒤로 가기·다른 화면). 그 방의 동기화 대기 재조회와 자동 사진 받기를 멈춘다.
+    /// 다른 방이 이미 시작한 작업은 건드리지 않는다 (방 전환 때 이전 방 onDisappear 가 늦게 올 수 있다)
+    func leaveRoom(_ roomId: String) {
+        if syncPollRoom == roomId { stopSyncPoll() }
+        if autoPhotoRoom == roomId {
+            autoPhotoTask?.cancel()
+            autoPhotoTask = nil
+            autoPhotoRoom = nil
+            autoPhotoGeneration &+= 1
         }
     }
 

@@ -271,6 +271,8 @@ final class WorkTests: XCTestCase {
             req.url?.path == "/api/chats" ? (200, self.roomsJSON(["manual_9"])) : (200, Data(#"{"id":"manual_9"}"#.utf8))
         }
         let store = makeStore()
+        // 목록은 로그인 상태에서만 넣는다
+        store.user = Identity.User(id: "u", username: nil, displayName: nil, role: "admin")
         store.selectedTab = .board
         await store.createManualChat("  가  ")
         let post = try XCTUnwrap(requests("/api/manual-chat").first)

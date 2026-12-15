@@ -6,7 +6,8 @@ struct MainTabView: View {
 
     var body: some View {
         // 인박스 탭 배지: 관리자는 고객 방, 아니면 모든 방의 안 읽음 합 (데스크 탭 배지와 같은 수)
-        let unread = RoomFilterOptions.totalUnread(store.rooms, admin: store.isAdmin)
+        // 목록이 바뀔 때 store 가 한 번 계산해 둔 값
+        let unread = store.roomSummary.totalUnread
         TabView(selection: $store.selectedTab) {
             RoomListView()
                 .tabItem { Label("인박스", systemImage: "tray") }

@@ -73,10 +73,7 @@ struct ChatView: View {
         }
         .onChange(of: store.entries, initial: true) { _, e in
             mediaEntries = store.currentRoomID == room.id ? e.filter(\.hasMedia) : []
-            // 방을 열 때 최근 사진을 조용히 받아 말풍선에 바로 그린다 (말풍선 화면에서만, 데스크와 같음)
-            if !textMode && room.channel != .mail && store.currentRoomID == room.id {
-                store.startAutoPhotoDownload(room: room)
-            }
+            startAutoPhotos()
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
@@ -118,6 +115,8 @@ struct ChatView: View {
         .task {
             // 방 전환 시 목록 비우기·늦게 온 다른 방 응답 버리기는 store 가 맡는다
             await store.loadMessages(room: room)
+            // 떠났다 돌아온 경우 메시지가 그대로면 onChange 가 안 오므로 여기서도 자동 사진 받기를 다시 건다
+            startAutoPhotos()
             // 보드·할 일·검색 탭에서 고른 메시지로 이동 (첫 메시지를 받은 뒤에)
             if let messageId = store.takeJump(for: room.id) { jump(to: messageId) }
             // 대화창이 떠 있는 동안 5초마다 새 메시지를 받는다 (이전 메시지·발송 중에는 그 회차를 건너뜀)
@@ -128,7 +127,12 @@ struct ChatView: View {
                 await store.loadMessages(room: room)
             }
         }
-        .onDisappear { searchTask?.cancel() }
+        .onDisappear {
+            searchTask?.cancel()
+            // 다른 화면으로 가면 이 방의 동기화 대기 재조회·자동 사진 받기를 멈춘다.
+            // 정보·복원 시트는 onDisappear 를 부르지 않고, 사진 크게 보기(전체 화면)는 이 방 위에 뜨는 것이라 멈추지 않는다
+            if presenter.gallery == nil { store.leaveRoom(room.id) }
+        }
         // 이미 열린 이 방으로 다른 탭에서 메시지 이동이 온 경우
         .onChange(of: store.jumpRequest) { _, request in
             guard let request, request.roomId == room.id, store.currentRoomID == room.id,
@@ -245,6 +249,13 @@ struct ChatView: View {
     // MARK: 머리 메뉴 (데스크 대화창 머리 버튼 묶음: 전체다운로드 · 텍스트/말풍선 · N일 복사 · 전체복사 · 대화 내 검색 · 새로고침)
 
     private var bulkTargets: [Entry] { MobileStore.bulkDownloadTargets(mediaEntries) }
+
+    /// 방을 열 때 최근 사진을 조용히 받아 말풍선에 바로 그린다 (말풍선 화면에서만, 데스크와 같음)
+    private func startAutoPhotos() {
+        if !textMode && room.channel != .mail && store.currentRoomID == room.id {
+            store.startAutoPhotoDownload(room: room)
+        }
+    }
 
     private var headerMenu: some View {
         Menu {
@@ -517,13 +528,15 @@ struct ChatView: View {
                 }
             }
             HStack(spacing: 4) {
-                Text("\(room.member_count)명 · 메시지 \(max(store.totalMessages, store.currentRoomID == room.id ? store.entries.count : 0))개")
+                // 메시지 수·동기화 표시는 이 방이 store 의 현재 방일 때만 (방 전환 직후 이전 방 값이 보이지 않게)
+                let isCurrent = store.currentRoomID == room.id
+                Text("\(room.member_count)명 · 메시지 \(isCurrent ? max(store.totalMessages, store.entries.count) : 0)개")
                 if bulkDownloading {
                     Text("· \(bulkProgressText)").foregroundColor(CraftTheme.accent)
                 } else if !mediaEntries.isEmpty {
                     Text("· 첨부 \(mediaEntries.filter(\.isDownloaded).count)/\(mediaEntries.count)")
                 }
-                if store.syncPending {
+                if isCurrent && store.syncPending {
                     Text("· 동기화 중…").foregroundColor(CraftTheme.accent)
                 }
             }

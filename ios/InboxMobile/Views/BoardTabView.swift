@@ -11,13 +11,14 @@ struct BoardTabView: View {
     private var stage: Stage { Stage(rawValue: stageRaw) ?? .new }
 
     var body: some View {
-        let boardRooms = BoardOrder.boardRooms(store.rooms, admin: store.isAdmin)
-        let column = boardRooms.filter { $0.stageEnum == stage }
+        // 목록이 바뀔 때 store 가 한 번 거르고 정렬해 둔 보드 칸
+        let summary = store.roomSummary
+        let column = summary.column(stage)
         NavigationStack {
             VStack(spacing: 0) {
                 if !store.issue.isEmpty { IssueBanner(text: store.issue) }
-                header(count: boardRooms.count)
-                stageChips(boardRooms)
+                header(count: summary.boardRooms.count)
+                stageChips(summary)
                 Rectangle().fill(CraftTheme.border).frame(height: 1)
                 ScrollView {
                     LazyVStack(spacing: 8) {
@@ -77,7 +78,7 @@ struct BoardTabView: View {
     }
 
     /// 단계 칩: 단계 색 띠 + 이름 + 카드 수 (가로 스크롤)
-    private func stageChips(_ boardRooms: [Room]) -> some View {
+    private func stageChips(_ summary: RoomSummary) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 ForEach(Stage.allCases, id: \.self) { st in
@@ -91,7 +92,7 @@ struct BoardTabView: View {
                             Text(st.title)
                                 .font(.system(size: 13, weight: on ? .bold : .medium))
                                 .foregroundColor(on ? CraftTheme.textPrimary : CraftTheme.textSecondary)
-                            Text(String(boardRooms.filter { $0.stageEnum == st }.count))
+                            Text(String(summary.column(st).count))
                                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                 .foregroundColor(CraftTheme.textMuted)
                         }

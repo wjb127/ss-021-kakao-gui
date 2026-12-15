@@ -121,7 +121,8 @@ struct RoomListView: View {
             }
             .toolbarBackground(CraftTheme.titlebarBg, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
-            .navigationDestination(for: Room.self) { ChatView(room: $0) }
+            // 방이 바뀌면 대화창 상태(입력·검색·답장 대상 등)를 새로 만든다
+            .navigationDestination(for: Room.self) { ChatView(room: $0).id($0.id) }
             // 외부 묶음 상세 (방 경로와 따로 잡는다. 완료하면 다음 묶음으로 바뀐다)
             .navigationDestination(item: $store.selectedExternal) { id in
                 ExternalThreadView(threadId: id).id(id)
@@ -313,14 +314,14 @@ struct RoomListView: View {
 
     private func channelTitle(_ channel: MessageChannel) -> String {
         if !channel.connected { return "\(channel.title) (연결 전)" }
-        let n = channel == .external ? 0 : options.unreadRooms(store.rooms, channel: channel)
+        let n = channel == .external ? 0 : store.roomSummary.unreadRooms(category: options.category, channel: channel)
         return n > 0 ? "\(channel.title)  \(n)" : channel.title
     }
 
     // 닫힌 메뉴 글자: 모든 채널이면 '채널', 고르면 채널 이름 (안 읽은 방이 있으면 숫자)
     private var channelLabel: String {
         if options.channel == .all { return "채널" }
-        let n = options.channel == .external ? 0 : options.unreadRooms(store.rooms, channel: options.channel)
+        let n = options.channel == .external ? 0 : store.roomSummary.unreadRooms(category: options.category, channel: options.channel)
         return n > 0 ? "\(options.channel.title) \(n)" : options.channel.title
     }
 

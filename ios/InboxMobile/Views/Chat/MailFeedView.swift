@@ -328,6 +328,8 @@ struct MailComposerBar: View {
     @Binding var replyTo: String?
 
     @State private var preview: MailPreview?
+    /// 지금 preview 가 어느 방·답장 대상의 것인지. 대상이 바뀌면 다시 받기 전에 비운다
+    @State private var previewKey: String?
     @State private var previewError = ""
     @State private var draft = ""
     /// 보내기를 누른 순간의 글과 답장 대상. 확인창 문구와 실제 발송은 이것만 쓴다
@@ -404,10 +406,20 @@ struct MailComposerBar: View {
     }
 
     private func loadPreview() async {
+        let key = "\(room.id)#\(replyTo ?? "")"
+        // 답장 대상이 바뀌면 이전 대상의 미리보기로 보내지 않게 먼저 비운다 (새 메시지로 다시 받을 때는 그대로 둔다)
+        if previewKey != key {
+            preview = nil
+            previewKey = key
+        }
         do {
-            preview = try await store.mailPreview(room: room, replyTo: replyTo)
+            let next = try await store.mailPreview(room: room, replyTo: replyTo)
+            // 그사이 대상이 또 바뀌었으면 늦게 온 응답은 버린다
+            guard !Task.isCancelled else { return }
+            preview = next
             previewError = ""
         } catch {
+            guard !Task.isCancelled else { return }
             preview = nil
             previewError = error.localizedDescription
         }
