@@ -23,11 +23,18 @@ struct InspectorView: View {
     @State private var memoLoaded = false
     @State private var memoSavedLabel = ""
     @State private var memoTask: Task<Void, Never>?
+    @State private var loadedMemo = ""
+
+    // 연결된 프로젝트 · 팝업
+    @State private var projectPaths: [String] = []
+    @State private var projectsLoaded = false
+    @State private var showTodoSheet = false
+    @State private var showMemoSheet = false
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("할 일 · 메모")
+                Text("프로젝트 · 할 일 · 메모")
                     .font(.system(size: 13.5, weight: .bold))
                     .foregroundColor(CraftTheme.textPrimary)
                 Spacer()
@@ -37,7 +44,7 @@ struct InspectorView: View {
                     Image(systemName: "arrow.clockwise")
                 }
                 .buttonStyle(CraftIconButtonStyle())
-                .help("할 일 · 메모 새로고침")
+                .help("새로고침")
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -50,26 +57,188 @@ struct InspectorView: View {
                     if room.category == "client" {
                         AutoDispatchCard(inbox: inbox, room: room)
                     }
-                    checklistCard
-                    memoCard
+                    projectsCard
+                    workButtons
                 }
                 .padding(12)
             }
         }
         .background(CraftTheme.inspectorBg)
         .task(id: room.id) {
+            showTodoSheet = false
+            showMemoSheet = false
             await loadRoomInspector()
+        }
+        .onChange(of: memo) { value in
+            // 불러온 값 그대로면 저장하지 않는다 (방을 열기만 해도 저장되던 것 방지)
+            guard memoLoaded, inbox.admin, value != loadedMemo else { return }
+            scheduleMemoSave(value)
+        }
+        .sheet(isPresented: $showTodoSheet) {
+            popupFrame(title: "할 일 체크리스트", width: 440, height: 540, close: { showTodoSheet = false }) {
+                ScrollView { checklistContent.padding(14) }
+            }
+        }
+        .sheet(isPresented: $showMemoSheet) {
+            popupFrame(title: "고객 메모", width: 480, height: 500, close: { showMemoSheet = false }) {
+                memoContent.padding(14)
+            }
         }
     }
 
-    // MARK: - Checklist Card
+    // MARK: - 연결된 프로젝트
 
-    private var checklistCard: some View {
-        VStack(alignment: .leading, spacing: 9) {
+    private var projectsCard: some View {
+        VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text("할 일 체크리스트")
+                Text("연결된 프로젝트")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(CraftTheme.textSecondary)
+                Spacer()
+                if projectsLoaded {
+                    Text("\(projectPaths.count)")
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundColor(CraftTheme.textMuted)
+                }
+            }
+            if !projectsLoaded {
+                Text("불러오는 중…")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(CraftTheme.textMuted)
+            } else if projectPaths.isEmpty {
+                Text("연결된 프로젝트가 없어요.")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(CraftTheme.textMuted)
+            } else {
+                ForEach(projectPaths, id: \.self) { path in
+                    projectRow(path)
+                }
+            }
+        }
+        .craftCard()
+    }
+
+    private func projectRow(_ path: String) -> some View {
+        let expanded = (path as NSString).expandingTildeInPath
+        let home = NSHomeDirectory()
+        let shown = expanded.hasPrefix(home) ? "~" + expanded.dropFirst(home.count) : expanded
+        return HStack(spacing: 6) {
+            Image(systemName: "folder")
+                .font(.system(size: 11))
+                .foregroundColor(CraftTheme.textSecondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text((expanded as NSString).lastPathComponent)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(CraftTheme.textPrimary)
+                    .lineLimit(1)
+                Text(shown)
+                    .font(.system(size: 10))
+                    .foregroundColor(CraftTheme.textMuted)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .help(expanded)
+            Button {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(expanded, forType: .string)
+                inbox.showToast("경로를 복사했어요", style: .success)
+            } label: {
+                Image(systemName: "doc.on.doc").font(.system(size: 10.5))
+            }
+            .buttonStyle(.plain)
+            .foregroundColor(CraftTheme.textMuted)
+            .help("경로 복사")
+            Button {
+                let url = URL(fileURLWithPath: expanded)
+                if FileManager.default.fileExists(atPath: expanded) {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                } else {
+                    inbox.showToast("폴더를 찾을 수 없어요", style: .error)
+                }
+            } label: {
+                Image(systemName: "arrow.up.forward.app").font(.system(size: 10.5))
+            }
+            .buttonStyle(.plain)
+            .foregroundColor(CraftTheme.textMuted)
+            .help("Finder 에서 보기")
+        }
+        .padding(.vertical, 2)
+    }
+
+    // MARK: - 할 일 · 메모 버튼 (누르면 창으로 연다)
+
+    private var workButtons: some View {
+        let doneCount = work.items.filter(\.done).count
+        let memoFirstLine = memo.split(whereSeparator: \.isNewline).first.map(String.init)?
+            .trimmingCharacters(in: .whitespaces) ?? ""
+        return HStack(spacing: 8) {
+            compactButton(
+                icon: "checklist",
+                title: "할 일",
+                detail: !ready ? "…" : work.items.isEmpty ? "없음" : "\(doneCount)/\(work.items.count)"
+            ) { showTodoSheet = true }
+            compactButton(
+                icon: "note.text",
+                title: "메모",
+                detail: !memoLoaded ? "…" : memoFirstLine.isEmpty ? "비어 있음" : memoFirstLine
+            ) { showMemoSheet = true }
+        }
+    }
+
+    private func compactButton(icon: String, title: String, detail: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 12))
+                    .foregroundColor(CraftTheme.accent)
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(CraftTheme.textPrimary)
+                Text(detail)
+                    .font(.system(size: 10.5).monospacedDigit())
+                    .foregroundColor(CraftTheme.textMuted)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 32)
+            .background(CraftTheme.chatBg, in: RoundedRectangle(cornerRadius: 7))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(CraftTheme.border, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func popupFrame<Content: View>(title: String, width: CGFloat, height: CGFloat, close: @escaping () -> Void, @ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(CraftTheme.textPrimary)
+                Text(room.safeName)
+                    .font(.system(size: 11))
+                    .foregroundColor(CraftTheme.textMuted)
+                    .lineLimit(1)
+                Spacer()
+                Button("닫기", action: close)
+                    .keyboardShortcut(.cancelAction)
+                    .buttonStyle(CraftSecondaryButtonStyle(compact: true))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            Divider().overlay(CraftTheme.border)
+            content()
+        }
+        .frame(width: width, height: height)
+        .background(CraftTheme.inspectorBg)
+    }
+
+    // MARK: - Checklist
+
+    private var checklistContent: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
                 Spacer()
                 if !workNotice.isEmpty {
                     Text(workNotice)
@@ -189,17 +358,13 @@ struct InspectorView: View {
                 }
             }
         }
-        .craftCard()
     }
 
-    // MARK: - Memo Card
+    // MARK: - Memo
 
-    private var memoCard: some View {
+    private var memoContent: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("고객 메모")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(CraftTheme.textSecondary)
                 Spacer()
                 Text(memoSavedLabel.isEmpty ? "1초 자동저장" : memoSavedLabel)
                     .font(.system(size: 10.5))
@@ -210,16 +375,11 @@ struct InspectorView: View {
                 .font(.system(size: 12))
                 .scrollContentBackground(.hidden)
                 .padding(6)
-                .frame(minHeight: 180)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(CraftTheme.chatBg, in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(CraftTheme.border, lineWidth: 1))
                 .disabled(!memoLoaded || !inbox.admin)
-                .onChange(of: memo) { value in
-                    guard memoLoaded, inbox.admin else { return }
-                    scheduleMemoSave(value)
-                }
         }
-        .craftCard()
     }
 
     private func sourcePickerPopover(for itemId: String) -> some View {
@@ -291,6 +451,10 @@ struct InspectorView: View {
         workNotice = ""
         memoLoaded = false
         memoSavedLabel = ""
+        projectsLoaded = false
+        struct PathsResp: Decodable { let paths: [String] }
+        let pathId = room.id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? room.id
+        async let pathsData = try? inbox.request("/api/project-mapping?chatId=\(pathId)")
         do {
             let encoded = room.id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? room.id
             async let workData = inbox.request("/api/work?chatId=\(encoded)")
@@ -303,11 +467,17 @@ struct InspectorView: View {
             guard !Task.isCancelled else { return }
             work = w.work
             ready = true
-            memo = m.content ?? ""
+            loadedMemo = m.content ?? ""
+            memo = loadedMemo
             memoLoaded = true
         } catch {
             if !Task.isCancelled { workNotice = "불러오기 실패" }
         }
+        // 프로젝트 목록은 할 일·메모 실패와 상관없이 채운다 (방을 바꿔 취소됐으면 건너뜀)
+        let paths = await pathsData.flatMap { try? JSONDecoder().decode(PathsResp.self, from: $0) }?.paths
+        guard !Task.isCancelled else { return }
+        projectPaths = paths ?? []
+        projectsLoaded = true
     }
 
     private func saveWork() async {
@@ -355,7 +525,10 @@ struct InspectorView: View {
             if Task.isCancelled { return }
             do {
                 _ = try await inbox.request("/api/memo", body: ["chatId": roomId, "content": text])
-                if !Task.isCancelled { memoSavedLabel = "저장됨" }
+                if !Task.isCancelled {
+                    memoSavedLabel = "저장됨"
+                    if roomId == room.id { loadedMemo = text }
+                }
             } catch {
                 if !Task.isCancelled { memoSavedLabel = "저장 실패" }
             }
