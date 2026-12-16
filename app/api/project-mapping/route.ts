@@ -2,8 +2,9 @@ import { withTeamApi } from "@/lib/team-auth";
 export const GET = withTeamApi(handleGET, "chat");
 export const POST = withTeamApi(handlePOST, "admin");
 export const DELETE = withTeamApi(handleDELETE, "admin");
+export const PUT = withTeamApi(handlePUT, "admin");
 import { NextRequest, NextResponse } from "next/server";
-import { getProjectPaths, addProjectPath, removeProjectPath } from "@/lib/store";
+import { getProjectPaths, addProjectPath, removeProjectPath, setProjectPathOrder } from "@/lib/store";
 import { mappingRequestPrompt } from "@/lib/mapping-hint";
 
 async function handleGET(req: NextRequest) {
@@ -38,5 +39,20 @@ async function handleDELETE(req: NextRequest) {
     return NextResponse.json({ error: "chatId, projectPath required" }, { status: 400 });
   }
   removeProjectPath(chatId, projectPath);
+  return NextResponse.json({ paths: getProjectPaths(chatId) });
+}
+
+/** 순서 바꾸기: paths 첫 번째가 1순위 (자동 처리는 1순위 프로젝트 세션에 들어간다) */
+async function handlePUT(req: NextRequest) {
+  const { chatId, paths } = (await req.json()) as { chatId?: string; paths?: unknown };
+  if (!chatId || !Array.isArray(paths) || !paths.every((p) => typeof p === "string")) {
+    return NextResponse.json({ error: "chatId, paths required" }, { status: 400 });
+  }
+  if (!setProjectPathOrder(chatId, paths as string[])) {
+    return NextResponse.json(
+      { error: "연결 목록이 바뀌었어요. 새로고침 후 다시 해 주세요", paths: getProjectPaths(chatId) },
+      { status: 409 },
+    );
+  }
   return NextResponse.json({ paths: getProjectPaths(chatId) });
 }

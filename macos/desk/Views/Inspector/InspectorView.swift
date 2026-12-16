@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 struct InspectorView: View {
     @ObservedObject var inbox: InboxStore
@@ -28,6 +29,10 @@ struct InspectorView: View {
     // 연결된 프로젝트 · 팝업
     @State private var projectPaths: [String] = []
     @State private var projectsLoaded = false
+    @State private var projectBusy = false
+    @State private var projectNotice = ""
+    @State private var draggingPath: String?
+    @State private var pendingRemovePath: String?
     @State private var showTodoSheet = false
     @State private var showMemoSheet = false
 
@@ -94,11 +99,23 @@ struct InspectorView: View {
                 Text("연결된 프로젝트")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(CraftTheme.textSecondary)
-                Spacer()
-                if projectsLoaded {
-                    Text("\(projectPaths.count)")
-                        .font(.system(size: 11).monospacedDigit())
+                if projectPaths.count > 1 && inbox.admin {
+                    Text("끌어서 순서 변경")
+                        .font(.system(size: 10))
                         .foregroundColor(CraftTheme.textMuted)
+                }
+                Spacer()
+                if inbox.admin {
+                    Button {
+                        pickProjectFolder()
+                    } label: {
+                        Label("추가", systemImage: "plus")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundColor(CraftTheme.accent)
+                    .disabled(!projectsLoaded || projectBusy)
+                    .help("프로젝트 폴더를 골라 이 방에 연결")
                 }
             }
             if !projectsLoaded {
@@ -110,27 +127,75 @@ struct InspectorView: View {
                     .font(.system(size: 11.5))
                     .foregroundColor(CraftTheme.textMuted)
             } else {
-                ForEach(projectPaths, id: \.self) { path in
-                    projectRow(path)
+                ForEach(Array(projectPaths.enumerated()), id: \.element) { index, path in
+                    projectRow(path, index: index)
+                        .onDrag {
+                            draggingPath = path
+                            return NSItemProvider(object: path as NSString)
+                        }
+                        .onDrop(of: [.text], delegate: ProjectDropDelegate(
+                            target: path,
+                            paths: $projectPaths,
+                            dragging: $draggingPath,
+                            enabled: inbox.admin && !projectBusy,
+                            commit: { Task { await saveProjectOrder() } }
+                        ))
                 }
+            }
+            if !projectNotice.isEmpty {
+                Text(projectNotice)
+                    .font(.system(size: 10.5))
+                    .foregroundColor(CraftTheme.badgeRed)
             }
         }
         .craftCard()
+        // 줄 사이 빈틈이나 카드 안 다른 곳에 놓아도 바뀐 순서를 저장한다
+        .onDrop(of: [.text], isTargeted: nil) { _ in
+            guard draggingPath != nil else { return false }
+            draggingPath = nil
+            Task { await saveProjectOrder() }
+            return true
+        }
+        .confirmationDialog(
+            "프로젝트 연결을 끊을까요?",
+            isPresented: Binding(get: { pendingRemovePath != nil }, set: { if !$0 { pendingRemovePath = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingRemovePath
+        ) { path in
+            Button("연결 끊기", role: .destructive) { Task { await removeProject(path) } }
+            Button("취소", role: .cancel) {}
+        } message: { path in
+            Text("\((path as NSString).lastPathComponent) 폴더는 그대로 두고 이 방과의 연결만 끊어요.")
+        }
     }
 
-    private func projectRow(_ path: String) -> some View {
+    private func projectRow(_ path: String, index: Int) -> some View {
         let expanded = (path as NSString).expandingTildeInPath
         let home = NSHomeDirectory()
         let shown = expanded.hasPrefix(home) ? "~" + expanded.dropFirst(home.count) : expanded
+        let first = index == 0
+        let dragged = draggingPath == path
         return HStack(spacing: 6) {
-            Image(systemName: "folder")
-                .font(.system(size: 11))
-                .foregroundColor(CraftTheme.textSecondary)
-            VStack(alignment: .leading, spacing: 1) {
-                Text((expanded as NSString).lastPathComponent)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(CraftTheme.textPrimary)
-                    .lineLimit(1)
+            if inbox.admin && projectPaths.count > 1 {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 10))
+                    .foregroundColor(CraftTheme.textMuted)
+                    .help("끌어서 순서 바꾸기")
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Text(first ? "1순위 · 자동 실행" : "\(index + 1)순위")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundColor(first ? .white : CraftTheme.textSecondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(first ? CraftTheme.accent : CraftTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 4))
+                        .help(first ? "자동 처리는 이 프로젝트 세션에 들어간다. 다른 프로젝트 요청은 /km 으로 넘긴다" : "관련 프로젝트")
+                    Text((expanded as NSString).lastPathComponent)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(CraftTheme.textPrimary)
+                        .lineLimit(1)
+                }
                 Text(shown)
                     .font(.system(size: 10))
                     .foregroundColor(CraftTheme.textMuted)
@@ -150,9 +215,8 @@ struct InspectorView: View {
             .foregroundColor(CraftTheme.textMuted)
             .help("경로 복사")
             Button {
-                let url = URL(fileURLWithPath: expanded)
                 if FileManager.default.fileExists(atPath: expanded) {
-                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: expanded)])
                 } else {
                     inbox.showToast("폴더를 찾을 수 없어요", style: .error)
                 }
@@ -162,8 +226,87 @@ struct InspectorView: View {
             .buttonStyle(.plain)
             .foregroundColor(CraftTheme.textMuted)
             .help("Finder 에서 보기")
+            if inbox.admin {
+                Button {
+                    pendingRemovePath = path
+                } label: {
+                    Image(systemName: "xmark").font(.system(size: 10))
+                }
+                .buttonStyle(.plain)
+                .foregroundColor(CraftTheme.textMuted)
+                .disabled(projectBusy)
+                .help("연결 끊기")
+            }
         }
-        .padding(.vertical, 2)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 5)
+        .background(first ? CraftTheme.accent.opacity(0.07) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(first ? CraftTheme.accent.opacity(0.35) : CraftTheme.border, lineWidth: 1))
+        .opacity(dragged ? 0.5 : 1)
+        .contentShape(Rectangle())
+    }
+
+    private func pickProjectFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "연결"
+        panel.message = "이 방에 연결할 프로젝트 폴더를 고르세요"
+        panel.directoryURL = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Project")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await addProject(url.path) }
+    }
+
+    private struct PathsResp: Decodable { let paths: [String] }
+
+    private func addProject(_ path: String) async {
+        projectBusy = true
+        defer { projectBusy = false }
+        do {
+            let data = try await inbox.request("/api/project-mapping", body: ["chatId": room.id, "projectPath": path])
+            projectPaths = try JSONDecoder().decode(PathsResp.self, from: data).paths
+            projectNotice = ""
+        } catch {
+            projectNotice = "추가 실패: \(error.localizedDescription)"
+        }
+    }
+
+    private func removeProject(_ path: String) async {
+        projectBusy = true
+        defer { projectBusy = false }
+        do {
+            let data = try await inbox.request("/api/project-mapping", body: ["chatId": room.id, "projectPath": path], method: "DELETE")
+            projectPaths = try JSONDecoder().decode(PathsResp.self, from: data).paths
+            projectNotice = ""
+        } catch {
+            projectNotice = "연결 끊기 실패: \(error.localizedDescription)"
+        }
+    }
+
+    private func saveProjectOrder() async {
+        let order = projectPaths
+        projectBusy = true
+        defer { projectBusy = false }
+        do {
+            let data = try await inbox.request("/api/project-mapping", body: ["chatId": room.id, "paths": order], method: "PUT")
+            projectPaths = try JSONDecoder().decode(PathsResp.self, from: data).paths
+            projectNotice = ""
+            if projectPaths.first != nil, order.first != nil {
+                inbox.showToast("1순위: \((projectPaths[0] as NSString).lastPathComponent)", style: .success)
+            }
+        } catch {
+            projectNotice = "순서 저장 실패: \(error.localizedDescription)"
+            await reloadProjects()
+        }
+    }
+
+    private func reloadProjects() async {
+        let pathId = room.id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? room.id
+        if let data = try? await inbox.request("/api/project-mapping?chatId=\(pathId)"),
+           let resp = try? JSONDecoder().decode(PathsResp.self, from: data) {
+            projectPaths = resp.paths
+        }
     }
 
     // MARK: - 할 일 · 메모 버튼 (누르면 창으로 연다)
@@ -452,7 +595,7 @@ struct InspectorView: View {
         memoLoaded = false
         memoSavedLabel = ""
         projectsLoaded = false
-        struct PathsResp: Decodable { let paths: [String] }
+        projectNotice = ""
         let pathId = room.id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? room.id
         async let pathsData = try? inbox.request("/api/project-mapping?chatId=\(pathId)")
         do {
@@ -546,5 +689,34 @@ struct InspectorView: View {
            let resp = try? JSONDecoder().decode(SearchResponse.self, from: data) {
             sourceHits = resp.messages
         }
+    }
+}
+
+/// 연결 프로젝트 줄을 끌어 놓으면 위치를 바로 바꾸고, 놓는 순간 서버에 순서를 저장한다
+private struct ProjectDropDelegate: DropDelegate {
+    let target: String
+    @Binding var paths: [String]
+    @Binding var dragging: String?
+    let enabled: Bool
+    let commit: () -> Void
+
+    func validateDrop(info: DropInfo) -> Bool { enabled && dragging != nil }
+
+    func dropEntered(info: DropInfo) {
+        guard enabled, let dragging, dragging != target,
+              let from = paths.firstIndex(of: dragging),
+              let to = paths.firstIndex(of: target) else { return }
+        withAnimation(.easeInOut(duration: 0.15)) {
+            paths.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+
+    func performDrop(info: DropInfo) -> Bool {
+        guard enabled, dragging != nil else { return false }
+        dragging = nil
+        commit()
+        return true
     }
 }

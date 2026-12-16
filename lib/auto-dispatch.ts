@@ -672,7 +672,7 @@ async function handleRow(row: AutoDispatchRow, now: Date): Promise<void> {
   // 응대문구만이면 배포 설정은 보지 않는다
   const replyOnly = autoReplyOnlyChats().has(row.chat_id);
   const autoDeploy = !replyOnly && autoDeployChats().has(row.chat_id);
-  // 첫 번째로 연결한 폴더가 대표 프로젝트. 세션 찾기·새 세션은 대표에서만 (관련 프로젝트는 프롬프트로 넘긴다)
+  // 1순위(패널에서 드래그로 정함) 폴더가 대표 프로젝트. 세션 찾기·새 세션은 대표에서만 (관련 프로젝트는 프롬프트로 넘긴다)
   const main = paths[0];
   const related = paths.slice(1);
   const sessions = findSessions([main]);

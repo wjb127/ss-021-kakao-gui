@@ -257,6 +257,11 @@ export function getDb(): Database.Database {
     mode TEXT NOT NULL DEFAULT 'st',
     updated_at TEXT NOT NULL
   )`);
+  // sort_order: 연결 프로젝트 순서 (0 = 1순위 = 자동 처리 대상). 비어 있으면 맨 뒤, 그다음 추가 순
+  {
+    const cols = new Set((_db.prepare("PRAGMA table_info(project_paths)").all() as { name: string }[]).map((c) => c.name));
+    if (!cols.has("sort_order")) _db.exec("ALTER TABLE project_paths ADD COLUMN sort_order INTEGER");
+  }
   // forced: 패널 '지금 실행'으로 넣은 줄 (마지막이 내 메시지여도 직전 대화를 넣는다)
   {
     const cols = new Set((_db.prepare("PRAGMA table_info(auto_dispatch)").all() as { name: string }[]).map((c) => c.name));

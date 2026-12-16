@@ -314,7 +314,9 @@ export function setMemo(chatId: string, content: string): void {
 export function getProjectPaths(chatId: string): string[] {
   const db = getDb();
   const rows = db
-    .prepare("SELECT project_path FROM project_paths WHERE chat_id = ? ORDER BY id ASC")
+    .prepare(
+      "SELECT project_path FROM project_paths WHERE chat_id = ? ORDER BY sort_order IS NULL, sort_order ASC, id ASC",
+    )
     .all(chatId) as { project_path: string }[];
   return rows.map((r) => r.project_path);
 }
@@ -324,6 +326,21 @@ export function addProjectPath(chatId: string, projectPath: string): void {
   db.prepare(
     "INSERT OR IGNORE INTO project_paths (chat_id, project_path) VALUES (?, ?)",
   ).run(chatId, projectPath.trim());
+}
+
+/** 연결 프로젝트 순서 바꾸기. paths 는 지금 연결된 경로 전부를 원하는 순서로 (첫 번째가 1순위) */
+export function setProjectPathOrder(chatId: string, paths: string[]): boolean {
+  const db = getDb();
+  const current = getProjectPaths(chatId);
+  if (paths.length !== current.length || new Set(paths).size !== paths.length) return false;
+  if (!paths.every((p) => current.includes(p))) return false;
+  const update = db.prepare(
+    "UPDATE project_paths SET sort_order = ? WHERE chat_id = ? AND project_path = ?",
+  );
+  db.transaction(() => {
+    paths.forEach((p, i) => update.run(i, chatId, p));
+  })();
+  return true;
 }
 
 export function removeProjectPath(chatId: string, projectPath: string): void {

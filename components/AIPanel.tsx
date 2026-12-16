@@ -92,6 +92,7 @@ export function AIPanel({ chat, onCloseMobile, onBoardChange, onOpenMessage, tab
 
   // ── 연동 탭 ──────────────────────────────────────────────
   const [projectPaths, setProjectPaths] = useState<string[]>([]);
+  const [dragPathIndex, setDragPathIndex] = useState<number | null>(null);
   const [newPath, setNewPath] = useState("");
   const [exportingPath, setExportingPath] = useState<string | null>(null);
   const [exportStatus, setExportStatus] = useState<Record<string, string>>({});
@@ -288,6 +289,22 @@ export function AIPanel({ chat, onCloseMobile, onBoardChange, onOpenMessage, tab
     const data = (await res.json()) as { paths: string[] };
     setProjectPaths(data.paths ?? []);
     setProjectSuggestions((prev) => prev.filter((item) => item.projectPath !== projectPath));
+  }
+
+  // 드래그로 순서 바꾸기 (첫 번째 = 1순위 = 자동 처리 대상)
+  async function reorderPaths(from: number, to: number) {
+    if (!chat || from === to) return;
+    const next = [...projectPaths];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    setProjectPaths(next);
+    const res = await fetch("/api/project-mapping", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chatId: chat.id, paths: next }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { paths?: string[] };
+    if (data.paths) setProjectPaths(data.paths);
   }
 
   async function removePath(p: string) {
@@ -745,11 +762,34 @@ export function AIPanel({ chat, onCloseMobile, onBoardChange, onOpenMessage, tab
                   const isExporting = exportingPath === p;
                   const isOk = status === "✓ 저장됨";
                   return (
-                    <li key={p} className="bg-[#F5F6F8] border border-[#D6D8DF] rounded p-1.5">
+                    <li
+                      key={p}
+                      draggable={!readOnly && projectPaths.length > 1}
+                      onDragStart={() => setDragPathIndex(i)}
+                      onDragEnd={() => setDragPathIndex(null)}
+                      onDragOver={(e) => {
+                        if (dragPathIndex !== null) e.preventDefault();
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        if (dragPathIndex !== null) void reorderPaths(dragPathIndex, i);
+                        setDragPathIndex(null);
+                      }}
+                      className={`bg-[#F5F6F8] border rounded p-1.5 ${dragPathIndex === i ? "opacity-50" : ""} ${dragPathIndex !== null && dragPathIndex !== i ? "border-[#2959AA] border-dashed" : "border-[#D6D8DF]"}`}
+                    >
                       <div className="flex items-center gap-1">
-                        {projectPaths.length > 1 && i === 0 && (
-                          <span className="shrink-0 rounded bg-[#2959AA] px-1 text-[9px] font-semibold text-white" title="자동 처리는 이 프로젝트 세션에서 받고, 다른 프로젝트 요청은 /km 으로 넘긴다">
-                            대표
+                        {!readOnly && projectPaths.length > 1 && (
+                          <span className="shrink-0 cursor-grab text-[10px] text-[#9CA3AF]" title="끌어서 순서 바꾸기">
+                            ⠿
+                          </span>
+                        )}
+                        {i === 0 ? (
+                          <span className="shrink-0 rounded bg-[#2959AA] px-1 text-[9px] font-semibold text-white" title="자동 처리는 1순위 프로젝트 세션에 들어간다. 다른 프로젝트 요청은 /km 으로 넘긴다">
+                            1순위 · 자동 실행
+                          </span>
+                        ) : (
+                          <span className="shrink-0 rounded bg-[#E8E9EC] px-1 text-[9px] text-[#6B7280]">
+                            {i + 1}순위
                           </span>
                         )}
                         <span className="flex-1 text-[10px] text-[#1A1F36] truncate" title={p}>
