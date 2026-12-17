@@ -565,6 +565,57 @@ function cmuxPaste(
   });
 }
 
+const SHELLS = new Set(["zsh", "bash", "fish", "sh"]);
+
+function hcJson(args: string[]): Promise<Record<string, unknown> | null> {
+  return new Promise((resolve) =>
+    execFile(HC_BIN, args, { timeout: 15_000, maxBuffer: 4 << 20 }, (err, stdout) => {
+      if (err) return resolve(null);
+      try {
+        resolve(JSON.parse(String(stdout)));
+      } catch {
+        resolve(null);
+      }
+    }),
+  );
+}
+
+/**
+ * 재부팅 등으로 Claude 가 꺼지고 셸만 남은 이 프로젝트의 Herdr 탭이 있으면, 새 공간을 만들지 않고 그 탭에서 Claude 를 다시 켠다.
+ * 내가 보던 탭에서 일이 보이게 하려는 것. 셸이 앞에 있고(다른 프로그램이 안 도는) 살아 있는 탭만 쓴다.
+ * 내가 연 탭(이름이 '자동 · '이 아닌 것)을 먼저, 그중 오래 쓴 것(turn 큰 것)을 먼저 고른다
+ */
+async function reviveShellTab(cwd: string): Promise<{ ok: boolean; err: string }> {
+  if (!existsSync(HC_BIN)) return { ok: false, err: "herdr 없음" };
+  const list = await hcJson(["ls", "--json"]);
+  const terms = Array.isArray(list?.terminals) ? (list!.terminals as Record<string, unknown>[]) : [];
+  const root = real(cwd);
+  const candidates = terms
+    .filter((t) => t.state === "live" && SHELLS.has(String(t.agent ?? "")) && real(String(t.cwd ?? "")) === root)
+    .sort(
+      (a, b) =>
+        Number(String(a.where ?? "").startsWith("자동 · ")) - Number(String(b.where ?? "").startsWith("자동 · ")) ||
+        Number(b.turn ?? 0) - Number(a.turn ?? 0),
+    );
+  const skip = getSetting("claude_skip_permissions") === "1";
+  const cmd = skip ? `${CLAUDE_CMD} --dangerously-skip-permissions` : CLAUDE_CMD;
+  for (const t of candidates) {
+    const address = String(t.address ?? "");
+    if (!address) continue;
+    // ls 이후에 바뀌었을 수 있어 넣기 직전에 앞 프로그램이 셸인지 다시 본다
+    const one = await hcJson(["get", address]);
+    const fg = (one?.foreground ?? {}) as { name?: string };
+    if (one?.state !== "live" || !SHELLS.has(String(fg.name ?? ""))) continue;
+    const r = await new Promise<{ ok: boolean; err: string }>((resolve) =>
+      execFile(HC_BIN, ["send", address, cmd, "--json"], { timeout: 30_000 }, (err, stdout, stderr) =>
+        resolve({ ok: !err, err: err ? `${err.message} ${String(stderr)}`.trim().slice(0, 200) : String(stdout).trim().slice(0, 200) }),
+      ),
+    );
+    if (r.ok) return { ok: true, err: `herdr ${address} 에서 다시 켬` };
+  }
+  return { ok: false, err: "셸만 남은 탭 없음" };
+}
+
 /** 새 세션: Herdr 앱 스페이스 → (앱이 안 되면) hc 터미널 → (Herdr 가 없으면) cmux 작업 공간 */
 async function newSession(cwd: string): Promise<{ ok: boolean; err: string }> {
   const skip = getSetting("claude_skip_permissions") === "1";
@@ -781,7 +832,9 @@ async function handleRow(row: AutoDispatchRow, now: Date): Promise<void> {
     );
     return;
   }
-  const r = await newSession(paths[0]);
+  // 원래 탭이 셸만 남아 있으면(재부팅 뒤 등) 거기서 Claude 를 다시 켠다. 없을 때만 새 공간
+  const revived = await reviveShellTab(paths[0]);
+  const r = revived.ok ? revived : await newSession(paths[0]);
   if (!r.ok) {
     finishAutoDispatch(
       row.chat_id,
@@ -802,7 +855,7 @@ async function handleRow(row: AutoDispatchRow, now: Date): Promise<void> {
     mode: "km",
   });
   console.log(
-    `[auto] ${path.basename(paths[0])} 세션이 없어 새로 띄움 — 준비되면 /km 으로 넣음`,
+    `[auto] ${path.basename(paths[0])} 세션이 없어 ${revived.ok ? "원래 탭에서 다시 켬" : "새로 띄움"} — 준비되면 /km 으로 넣음`,
   );
 }
 
@@ -880,6 +933,24 @@ export async function runAutoDispatchNow(chatId: string, roomName: string): Prom
   if (!isAutoDispatchOn()) return { ok: false, message: "설정의 전체 스위치가 꺼져 있어 실행하지 않았어요." };
   if (getProjectPaths(chatId).length === 0) return { ok: false, message: "연결된 프로젝트가 없어요." };
   if (inFlight.has(chatId)) return { ok: false, message: "이미 처리 중이에요." };
+  // 마지막 고객 메시지 뒤로 이미 세션에 넣었고 그 세션이 살아 있으면 다시 넣지 않는다 (같은 요청이 겹쳐 들어가는 것 방지)
+  const lastSent = lastSentDispatchAt(chatId);
+  if (lastSent) {
+    const main = getProjectPaths(chatId).filter((p) => existsSync(p))[0];
+    const live = main ? findSessions([main]) : [];
+    if (live.length > 0) {
+      const all = await loadMessages(chatId);
+      const lastCustomer = all.filter((m) => !m.is_from_me).reduce((t, m) => Math.max(t, Date.parse(m.timestamp) || 0), 0);
+      if (lastCustomer > 0 && lastCustomer <= Date.parse(lastSent)) {
+        const at = new Date(lastSent).toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit" });
+        const busy = live.some((x) => x.status !== "idle");
+        return {
+          ok: false,
+          message: `${at}에 이미 ${path.basename(main)} 세션에 넣었어요 (${busy ? "지금 일하는 중" : "끝남"}). 새 고객 메시지가 오면 다시 넣어요. Herdr 에서 그 프로젝트 탭을 확인해 줘.`,
+        };
+      }
+    }
+  }
   enqueueAutoDispatch(chatId, roomName, new Date());
   markAutoDispatchForced(chatId);
   const row = getAutoDispatchRow(chatId);

@@ -54,19 +54,49 @@ export async function sendPush(opts: PushOptions): Promise<boolean> {
     };
   }
 
+  // 재부팅 직후처럼 네트워크가 덜 올라온 때 한 번 실패하면 알림이 통째로 사라진다 → 한 번 더, 그래도 안 되면 ntfy 로 대신
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const res = await fetch(`${API_BASE}/bot${token}/sendMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (res.ok) return true;
+      console.error("telegram 전송 실패:", res.status, (await res.text()).slice(0, 200));
+      // 4xx(토큰·chat_id 잘못 등)는 다시 보내도 같다
+      if (res.status < 500) break;
+    } catch (err) {
+      console.error(`telegram 에러 (${attempt}/2):`, err instanceof Error ? err.message : err);
+    }
+    if (attempt < 2) await new Promise((r) => setTimeout(r, 2_000));
+  }
+  return sendNtfyFallback(opts);
+}
+
+/** 텔레그램이 끝내 실패했을 때 ntfy 로 대신 보낸다. 토픽은 .env.local 의 NTFY_FALLBACK_TOPIC (없으면 안 보냄) */
+async function sendNtfyFallback(opts: PushOptions): Promise<boolean> {
+  const topic = process.env.NTFY_FALLBACK_TOPIC;
+  if (!topic) return false;
   try {
-    const res = await fetch(`${API_BASE}/bot${token}/sendMessage`, {
+    const res = await fetch(process.env.NTFY_BASE || "https://ntfy.sh", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      // 한글 제목을 헤더로 보내면 깨지거나 거부돼서 JSON 본문으로 보낸다
+      body: JSON.stringify({
+        topic,
+        title: `${opts.title ?? "카카오 인박스"} (텔레그램 실패, 대신 보냄)`,
+        message: opts.message,
+        click: opts.click,
+        priority: opts.priority === "high" || opts.priority === "urgent" ? 4 : opts.priority === "low" ? 2 : 3,
+      }),
+      signal: AbortSignal.timeout(8_000),
     });
-    if (!res.ok) {
-      console.error("telegram 전송 실패:", res.status, await res.text());
-      return false;
-    }
-    return true;
+    if (!res.ok) console.error("ntfy 대신 보내기 실패:", res.status);
+    return res.ok;
   } catch (err) {
-    console.error("telegram 에러:", err);
+    console.error("ntfy 대신 보내기 에러:", err instanceof Error ? err.message : err);
     return false;
   }
 }
