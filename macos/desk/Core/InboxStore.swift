@@ -24,6 +24,14 @@ final class InboxStore: ObservableObject {
     /// 그중 사진·파일이 있는 메시지
     private(set) var mediaEntries: [Entry] = []
 
+    /// 값이 바뀔 때만 넣는다. @Published 는 같은 값을 넣어도 화면 전체에 다시 그리라는 신호를 보내서,
+    /// 15초마다 도는 자동 새로고침이 바뀐 게 없어도 창 전체를 여러 번 다시 그리게 했다
+    private func assign<T: Equatable>(_ keyPath: ReferenceWritableKeyPath<InboxStore, T>, _ value: T) {
+        if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
+    }
+    /// 방 목록을 마지막으로 넣은 날 (날짜가 바뀌면 '어제' 표시가 달라지므로 내용이 같아도 한 번 다시 넣는다)
+    private var roomsDay = Date.distantPast
+
     private func recomputeEntryViews() {
         sortedEntries = entries.sorted { ($0.timestamp, $0.id) < ($1.timestamp, $1.id) }
         mediaEntries = sortedEntries.filter { $0.hasMedia }
@@ -214,17 +222,22 @@ final class InboxStore: ObservableObject {
                 messageCache.removeAll()
                 cacheOrder.removeAll()
             }
-            currentUser = identity.user
-            admin = identity.user.role == "admin"
+            assign(\.currentUser, identity.user)
+            assign(\.admin, identity.user.role == "admin")
             revision = identity.user.revision
 
             let fresh = try JSONDecoder().decode([Room].self, from: await request("/api/chats"))
-            DeskPerf.log("방 목록 새로고침 (\(fresh.count)개, 바뀜 \(fresh != rooms))")
-            rooms = fresh
+            let changed = fresh != rooms
+            let today = Calendar.current.startOfDay(for: Date())
+            DeskPerf.log("방 목록 새로고침 (\(fresh.count)개, 바뀜 \(changed))")
+            if changed || today != roomsDay {
+                rooms = fresh
+                roomsDay = today
+            }
             if !admin {
-                externalThreads = []
-                selectedExternal = nil
-                externalDetail = nil
+                assign(\.externalThreads, [])
+                assign(\.selectedExternal, nil)
+                if externalDetail != nil { externalDetail = nil }
             }
             // 외부 묶음을 보고 있거나 '외부' 필터면 카톡 방을 다시 고르지 않는다 (작성창이 되살아나지 않게)
             if selectedExternal == nil && !externalFilterOn && !fresh.contains(where: { $0.id == selected }) {
@@ -236,7 +249,7 @@ final class InboxStore: ObservableObject {
                 entries = []
             }
             updateDockBadge()
-            issue = ""
+            assign(\.issue, "")
         } catch {
             if !Task.isCancelled {
                 issue = error.localizedDescription
@@ -292,7 +305,7 @@ final class InboxStore: ObservableObject {
             messagesLoading = true
         }
         defer {
-            if selected == id { messagesLoading = false }
+            if selected == id { assign(\.messagesLoading, false) }
         }
         do {
             var cursor = ""
@@ -327,12 +340,12 @@ final class InboxStore: ObservableObject {
                 if page.messages != entries { entries = page.messages }
                 if hasMore != page.hasMore { hasMore = page.hasMore }
             }
-            totalMessages = page.total ?? entries.count
-            syncPending = page.syncPending ?? false
+            assign(\.totalMessages, page.total ?? entries.count)
+            assign(\.syncPending, page.syncPending ?? false)
             loadedRoom = id
             if !older { scheduleSyncPoll(roomId: id) }
             storeCache(roomId: id, entries: entries, hasMore: hasMore, total: totalMessages)
-            issue = ""
+            assign(\.issue, "")
         } catch {
             if selected == id && !Task.isCancelled {
                 issue = error.localizedDescription
@@ -354,7 +367,7 @@ final class InboxStore: ObservableObject {
         }
         if syncPollRoom != roomId { syncPollRoom = roomId; syncPollCount = 0 }
         syncPollCount += 1
-        guard syncPollCount <= 30 else { syncPending = false; return }
+        guard syncPollCount <= 30 else { assign(\.syncPending, false); return }
         syncPollTask?.cancel()
         syncPollTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -469,7 +482,7 @@ final class InboxStore: ObservableObject {
         }
         do {
             let list = try JSONDecoder().decode(ExternalThreadList.self, from: await request("/api/external"))
-            externalThreads = list.threads
+            assign(\.externalThreads, list.threads)
         } catch {
             if !Task.isCancelled {
                 showToast("외부 알림을 불러오지 못했습니다: \(error.localizedDescription)", style: .error)
@@ -481,7 +494,7 @@ final class InboxStore: ObservableObject {
     // 켤 때: 보고 있던 카톡 방 선택을 비워 외부 목록 옆에 카톡 작성창이 남지 않게 한다.
     // 끌 때: 남아 있는 외부 선택을 푼다 (탭을 오가며 목록이 '고객' 으로 돌아온 경우 등). 카톡 방 재선택은 RoomListView 가 한다
     func setExternalFilter(_ on: Bool) {
-        externalFilterOn = on
+        assign(\.externalFilterOn, on)
         if on {
             if selectedExternal == nil && selected != nil {
                 selected = nil

@@ -348,7 +348,7 @@ struct MessagePage: Decodable {
 }
 
 struct Identity: Decodable {
-    struct User: Decodable {
+    struct User: Decodable, Equatable {
         let id: String
         let username: String?
         let displayName: String?
