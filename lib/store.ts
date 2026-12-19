@@ -1540,25 +1540,28 @@ export interface DispatchWatchRow {
   where_label: string | null;
   scan_offset: number;
   result_line: string | null;
+  watch_started: number;
 }
 
 /** 아직 끝 알림을 안 보낸 지켜보기 줄 */
 export function listDispatchWatches(): DispatchWatchRow[] {
   return getDb()
     .prepare(
-      "SELECT id, chat_id, room_name, at, session_id, session_cwd, where_label, scan_offset, result_line FROM auto_dispatch_log WHERE session_id IS NOT NULL AND notified_at IS NULL ORDER BY id ASC",
+      "SELECT id, chat_id, room_name, at, session_id, session_cwd, where_label, scan_offset, result_line, watch_started FROM auto_dispatch_log WHERE session_id IS NOT NULL AND notified_at IS NULL ORDER BY id ASC",
     )
     .all() as DispatchWatchRow[];
 }
 
-/** 어디까지 읽었는지와 지금까지 본 마지막 답 첫 줄을 남긴다 */
-export function advanceDispatchWatch(id: number, offset: number, resultLine: string | null): void {
-  getDb().prepare("UPDATE auto_dispatch_log SET scan_offset = ?, result_line = ? WHERE id = ?").run(offset, resultLine, id);
+/** 어디까지 읽었는지, 지금까지 본 마지막 답 첫 줄, 넣은 프롬프트가 기록에 나왔는지를 남긴다 */
+export function advanceDispatchWatch(id: number, offset: number, resultLine: string | null, started: boolean): void {
+  getDb()
+    .prepare("UPDATE auto_dispatch_log SET scan_offset = ?, result_line = ?, watch_started = ? WHERE id = ?")
+    .run(offset, resultLine, started ? 1 : 0, id);
 }
 
-/** 지켜보기를 끝낸다 (value: 알림 보낸 시각 또는 'expired') */
+/** 지켜보기를 끝낸다 (value: 알림 보낸 시각 또는 'expired'). 기록 표에는 내용을 남기지 않으므로 결과 첫 줄은 지운다 */
 export function closeDispatchWatch(id: number, value: string): void {
-  getDb().prepare("UPDATE auto_dispatch_log SET notified_at = ? WHERE id = ?").run(value, id);
+  getDb().prepare("UPDATE auto_dispatch_log SET notified_at = ?, result_line = NULL WHERE id = ?").run(value, id);
 }
 
 /** 이 방의 대기열 줄 (없으면 null) */

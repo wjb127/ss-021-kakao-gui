@@ -477,7 +477,7 @@ type HcTerm = { address?: string; agent?: string; cwd?: string; where?: string; 
 
 const hcCache = globalThis as typeof globalThis & {
   __autoDispatchHcLs?: { at: number; terms: HcTerm[] };
-  __autoDispatchPidTarget?: Map<string, string>;
+  __autoDispatchPidTarget?: Map<string, { address: string | null; at: number }>;
 };
 
 /** Herdr 터미널 목록 (패널이 자주 불러서 10초 동안 재사용) */
@@ -516,10 +516,11 @@ function ancestors(pid: number): Set<number> {
  * 부모 프로세스를 따라 올라가 같은 폴더의 Herdr 터미널과 맞춰 찾는다. 찾은 결과는 pid·시작 시각별로 기억한다
  */
 function herdrTerminalByParents(pid: number, startedAt: string, cwd: string, terms: HcTerm[]): string | null {
-  const cache = (hcCache.__autoDispatchPidTarget ??= new Map<string, string>());
+  const cache = (hcCache.__autoDispatchPidTarget ??= new Map<string, { address: string | null; at: number }>());
   const key = `${pid}:${startedAt}`;
   const hit = cache.get(key);
-  if (hit) return hit;
+  // 찾은 건 계속, 못 찾은 건 5분 동안 기억 (패널 폴링마다 ps 를 다시 타지 않게)
+  if (hit && (hit.address || Date.now() - hit.at < 5 * 60_000)) return hit.address;
   const chain = ancestors(pid);
   for (const t of terms) {
     if (!t.address || t.state !== "live" || real(String(t.cwd ?? "")) !== cwd) continue;
@@ -528,11 +529,12 @@ function herdrTerminalByParents(pid: number, startedAt: string, cwd: string, ter
         execFileSync(HC_BIN, ["get", t.address], { encoding: "utf-8", timeout: 5_000, maxBuffer: 1 << 20 }),
       ) as { pid?: number; foreground?: { pid?: number } };
       if ((d.pid && chain.has(d.pid)) || (d.foreground?.pid && chain.has(d.foreground.pid))) {
-        cache.set(key, t.address);
+        cache.set(key, { address: t.address, at: Date.now() });
         return t.address;
       }
     } catch {}
   }
+  cache.set(key, { address: null, at: Date.now() });
   return null;
 }
 
@@ -584,9 +586,8 @@ export function findSessions(projectPaths: string[]): LiveSession[] {
   }
   if (raws.length === 0) return [];
 
-  // Herdr 탭 위치는 변수가 빠진 세션이 있거나 고를 게 둘 이상일 때만 묻는다
-  const needHc = herdrInstalled && (raws.length > 1 || raws.some((r) => !r.target));
-  const terms = needHc ? hcList() : [];
+  // Herdr 탭 위치(알림에 쓰는 탭 이름, 내 탭 판별). 목록은 10초 동안 재사용해 패널 폴링에도 가볍다
+  const terms = herdrInstalled ? hcList() : [];
   const whereOf = (address: string) => String(terms.find((t) => t.address === address)?.where ?? "");
   const found: LiveSession[] = [];
   for (const r of raws) {
@@ -1039,16 +1040,21 @@ function firstLine(text: string): string {
  * 대화 기록을 offset 부터 읽어 처음 나오는 턴 종료를 찾는다.
  * 끝났으면 { done: true, at, line }, 아직이면 다음에 이어 읽을 위치와 지금까지 본 마지막 답 첫 줄
  */
+/** 자동 처리가 넣은 프롬프트에만 있는 줄. 이 줄이 대화 기록에 나온 뒤의 턴 종료만 이번 처리의 끝으로 본다
+ *  (붙여 넣기가 사람이 쓰던 글을 기다리는 동안 다른 턴이 끝날 수 있다) */
+const PROMPT_MARK = Buffer.from("--- 고객 원문 시작 ---", "utf-8");
+
 export function scanTurnEnd(
   file: string,
   offset: number,
   lastLine: string | null,
-): { done: boolean; at: number | null; line: string | null; offset: number } {
+  started: boolean,
+): { done: boolean; at: number | null; line: string | null; offset: number; started: boolean } {
   let fd: number | null = null;
   try {
     fd = openSync(file, "r");
     const size = fstatSync(fd).size;
-    if (size <= offset) return { done: false, at: null, line: lastLine, offset };
+    if (size <= offset) return { done: false, at: null, line: lastLine, offset, started };
     const len = Math.min(size - offset, WATCH_READ_MAX);
     const buf = Buffer.alloc(len);
     readSync(fd, buf, 0, len, offset);
@@ -1056,7 +1062,7 @@ export function scanTurnEnd(
     const end = buf.lastIndexOf(0x0a);
     if (end < 0) {
       // 조각보다 긴 한 줄(실측: PDF 를 읽은 결과 한 줄이 12MB) → 그만큼 건너뛴다. 이어지는 조각의 앞부분은 해석에 실패해 무시된다
-      return { done: false, at: null, line: lastLine, offset: len === WATCH_READ_MAX ? offset + len : offset };
+      return { done: false, at: null, line: lastLine, offset: len === WATCH_READ_MAX ? offset + len : offset, started };
     }
     let line = lastLine;
     let start = 0;
@@ -1065,6 +1071,13 @@ export function scanTurnEnd(
       const chunk = buf.subarray(start, nl);
       start = nl + 1;
       // 큰 줄(도구 결과 등)은 문자열로 바꾸기 전에 표식만 바이트로 찾는다
+      if (!started) {
+        if (chunk.includes('"type":"user"') && !chunk.includes('"tool_result"') && chunk.includes(PROMPT_MARK)) {
+          started = true;
+          line = null;
+        }
+        continue;
+      }
       const isEnd = chunk.includes('"turn_duration"');
       const isText = !isEnd && chunk.includes('"type":"assistant"') && chunk.includes('"type":"text"');
       if (!isEnd && !isText) continue;
@@ -1076,7 +1089,7 @@ export function scanTurnEnd(
           message?: { content?: { type?: string; text?: string }[] };
         };
         if (d.type === "system" && d.subtype === "turn_duration" && d.timestamp) {
-          return { done: true, at: Date.parse(d.timestamp), line, offset: offset + start };
+          return { done: true, at: Date.parse(d.timestamp), line, offset: offset + start, started };
         }
         if (d.type === "assistant") {
           const texts = (d.message?.content ?? []).filter((c) => c.type === "text" && c.text?.trim());
@@ -1085,9 +1098,9 @@ export function scanTurnEnd(
         }
       } catch {}
     }
-    return { done: false, at: null, line, offset: offset + end + 1 };
+    return { done: false, at: null, line, offset: offset + end + 1, started };
   } catch {
-    return { done: false, at: null, line: lastLine, offset };
+    return { done: false, at: null, line: lastLine, offset, started };
   } finally {
     if (fd !== null) closeSync(fd);
   }
@@ -1100,9 +1113,11 @@ async function checkDispatchWatches(now: Date): Promise<void> {
       closeDispatchWatch(w.id, "expired");
       continue;
     }
-    const r = scanTurnEnd(sessionFile(w.session_cwd, w.session_id), w.scan_offset, w.result_line);
+    const r = scanTurnEnd(sessionFile(w.session_cwd, w.session_id), w.scan_offset, w.result_line, !!w.watch_started);
     if (!r.done) {
-      if (r.offset !== w.scan_offset || r.line !== w.result_line) advanceDispatchWatch(w.id, r.offset, r.line);
+      if (r.offset !== w.scan_offset || r.line !== w.result_line || r.started !== !!w.watch_started) {
+        advanceDispatchWatch(w.id, r.offset, r.line, r.started);
+      }
       continue;
     }
     closeDispatchWatch(w.id, now.toISOString());

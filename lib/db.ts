@@ -278,7 +278,8 @@ export function getDb(): Database.Database {
     at TEXT NOT NULL
   )`);
   // 세션에 넣은 줄을 끝날 때까지 지켜보는 칸 (session_id 가 있는 줄만 지켜본다. 예전 줄은 비어 있어 알림이 안 간다)
-  // scan_offset: 대화 기록(jsonl)에서 어디까지 읽었는지, result_line: 지금까지 본 마지막 답의 첫 줄, notified_at: 알림 보낸 시각(또는 expired)
+  // scan_offset: 대화 기록(jsonl)에서 어디까지 읽었는지, result_line: 지금까지 본 마지막 답의 첫 줄(알림 뒤 지움),
+  // watch_started: 넣은 프롬프트가 기록에 나왔는지, notified_at: 알림 보낸 시각(또는 expired)
   {
     const cols = new Set((_db.prepare("PRAGMA table_info(auto_dispatch_log)").all() as { name: string }[]).map((c) => c.name));
     if (!cols.has("session_id")) _db.exec("ALTER TABLE auto_dispatch_log ADD COLUMN session_id TEXT");
@@ -287,6 +288,7 @@ export function getDb(): Database.Database {
     if (!cols.has("scan_offset")) _db.exec("ALTER TABLE auto_dispatch_log ADD COLUMN scan_offset INTEGER");
     if (!cols.has("result_line")) _db.exec("ALTER TABLE auto_dispatch_log ADD COLUMN result_line TEXT");
     if (!cols.has("notified_at")) _db.exec("ALTER TABLE auto_dispatch_log ADD COLUMN notified_at TEXT");
+    if (!cols.has("watch_started")) _db.exec("ALTER TABLE auto_dispatch_log ADD COLUMN watch_started INTEGER NOT NULL DEFAULT 0");
   }
 
   // 문자 방 읽은 시각. 표를 처음 만들 때 이미 있던 문자 방은 지금까지 읽은 것으로 둔다
