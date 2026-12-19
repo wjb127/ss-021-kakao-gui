@@ -1511,12 +1511,54 @@ export function finishAutoDispatch(
   outcome: string,
   projectPath: string | null,
   detail: string,
-): void {
+): number {
   const db = getDb();
   db.prepare("DELETE FROM auto_dispatch WHERE chat_id = ?").run(chatId);
-  db.prepare(
+  const r = db.prepare(
     "INSERT INTO auto_dispatch_log (chat_id, room_name, outcome, project_path, detail, at) VALUES (?, ?, ?, ?, ?, ?)",
   ).run(chatId, roomName, outcome, projectPath, detail, new Date().toISOString());
+  return Number(r.lastInsertRowid);
+}
+
+/** 세션에 넣은 줄을 끝날 때까지 지켜보게 표시한다. offset 은 넣기 직전 대화 기록 크기 */
+export function watchDispatch(
+  logId: number,
+  w: { sessionId: string; cwd: string; where: string; offset: number },
+): void {
+  getDb()
+    .prepare("UPDATE auto_dispatch_log SET session_id = ?, session_cwd = ?, where_label = ?, scan_offset = ? WHERE id = ?")
+    .run(w.sessionId, w.cwd, w.where, w.offset, logId);
+}
+
+export interface DispatchWatchRow {
+  id: number;
+  chat_id: string;
+  room_name: string;
+  at: string;
+  session_id: string;
+  session_cwd: string;
+  where_label: string | null;
+  scan_offset: number;
+  result_line: string | null;
+}
+
+/** 아직 끝 알림을 안 보낸 지켜보기 줄 */
+export function listDispatchWatches(): DispatchWatchRow[] {
+  return getDb()
+    .prepare(
+      "SELECT id, chat_id, room_name, at, session_id, session_cwd, where_label, scan_offset, result_line FROM auto_dispatch_log WHERE session_id IS NOT NULL AND notified_at IS NULL ORDER BY id ASC",
+    )
+    .all() as DispatchWatchRow[];
+}
+
+/** 어디까지 읽었는지와 지금까지 본 마지막 답 첫 줄을 남긴다 */
+export function advanceDispatchWatch(id: number, offset: number, resultLine: string | null): void {
+  getDb().prepare("UPDATE auto_dispatch_log SET scan_offset = ?, result_line = ? WHERE id = ?").run(offset, resultLine, id);
+}
+
+/** 지켜보기를 끝낸다 (value: 알림 보낸 시각 또는 'expired') */
+export function closeDispatchWatch(id: number, value: string): void {
+  getDb().prepare("UPDATE auto_dispatch_log SET notified_at = ? WHERE id = ?").run(value, id);
 }
 
 /** 이 방의 대기열 줄 (없으면 null) */

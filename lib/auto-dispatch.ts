@@ -5,20 +5,26 @@
 //   · 세션이 일하는 중 → 끝날 때까지 기다렸다가 넣는다 (그사이 온 후속 메시지도 같이. 30분 넘으면 알림만 한 번, 12시간까지 대기)
 //   · 세션이 없음 → Herdr 에 새 스페이스를 열어 claude 를 띄우고, 뜨면 /km 으로 넣는다
 //     (Herdr 앱이 안 되면 hc 로 터미널만, 그것도 안 되면 cmux)
+//   · 내가 연 탭에 세션이 있으면 그것만 쓴다 ('자동 · ' 공간 세션은 내 탭이 없을 때만). 같은 대화가 두 탭에 떠 있으면 하나로 본다
+// - 세션에 넣은 일은 끝날 때까지 지켜보다가(넣은 뒤 처음 나오는 턴 종료) 텔레그램으로 탭 위치와 결과 첫 줄을 알린다
 // - 안전: 설정 auto_dispatch_enabled === "1" 일 때만. 고객 글은 셸을 거치지 않고 표준 입력으로만 넘긴다.
 //   확인창이 떠 있으면 Herdr·cmux 둘 다 거부한다(--force 안 씀). 쓰던 글이 있으면 cmux 는 거부하고,
 //   Herdr 는 그 사람이 보내거나 지울 때까지(마지막 키 입력 뒤 최대 60초) 기다렸다 넣는다.
 //   로그에는 고객 이름·내용을 남기지 않는다
 
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { listMessages } from "./kakaocli";
 import { fetchMessageAttachment } from "./attachment-fetch";
 import {
+  advanceDispatchWatch,
+  closeDispatchWatch,
   enqueueAutoDispatch,
   finishAutoDispatch,
+  listDispatchWatches,
+  watchDispatch,
   autoDispatchLogFor,
   getAutoDispatchRow,
   getCachedMessages,
@@ -59,10 +65,15 @@ const CLAUDE_CMD = process.env.AUTO_DISPATCH_CLAUDE_CMD || "claude";
 const SESSIONS_DIR = path.join(os.homedir(), ".claude", "sessions");
 const PROJECTS_DIR = path.join(os.homedir(), ".claude", "projects");
 
+/** 세션의 대화 기록(jsonl) 경로 */
+function sessionFile(cwd: string, sessionId: string): string {
+  return path.join(PROJECTS_DIR, cwd.replace(/[^A-Za-z0-9]/g, "-"), `${sessionId}.jsonl`);
+}
+
 /** 대화 기록(jsonl) 끝부분만 읽어, 마지막 줄이 '턴 종료'(turn_duration)면 그 시각(ms). 아니면 null */
 function lastTurnEndAt(cwd: string, sessionId: string): number | null {
   if (!sessionId) return null;
-  const file = path.join(PROJECTS_DIR, cwd.replace(/[^A-Za-z0-9]/g, "-"), `${sessionId}.jsonl`);
+  const file = sessionFile(cwd, sessionId);
   let fd: number | null = null;
   try {
     fd = openSync(file, "r");
@@ -413,8 +424,18 @@ interface LiveSession {
   pid: number;
   status: string;
   cwd: string;
+  /** 세션 파일에 적힌 그대로의 폴더 (대화 기록 경로 계산용) */
+  rawCwd: string;
+  sessionId: string;
   target: SessionTarget;
+  /** Herdr 탭 위치 (예: '뽀글 / 1'). 모르면 빈 문자열 */
+  where: string;
   updatedAt: number;
+}
+
+/** 자동 처리가 직접 만든 공간의 탭인지 ('자동 · ' 으로 시작) */
+function isAutoTab(where: string): boolean {
+  return where.startsWith("자동 · ");
 }
 
 function real(p: string): string {
@@ -452,11 +473,80 @@ function sessionTarget(pid: number): SessionTarget | null {
   }
 }
 
-/** 이 프로젝트 폴더(또는 그 하위 폴더)에서 돌고 있는 대화형 Claude Code 세션. 쉬는 중·최근 순 */
+type HcTerm = { address?: string; agent?: string; cwd?: string; where?: string; state?: string };
+
+const hcCache = globalThis as typeof globalThis & {
+  __autoDispatchHcLs?: { at: number; terms: HcTerm[] };
+  __autoDispatchPidTarget?: Map<string, string>;
+};
+
+/** Herdr 터미널 목록 (패널이 자주 불러서 10초 동안 재사용) */
+function hcList(): HcTerm[] {
+  const c = hcCache.__autoDispatchHcLs;
+  if (c && Date.now() - c.at < 10_000) return c.terms;
+  let terms: HcTerm[] = [];
+  try {
+    const out = execFileSync(HC_BIN, ["ls", "--json"], { encoding: "utf-8", timeout: 5_000, maxBuffer: 4 << 20 });
+    const d = JSON.parse(out) as { terminals?: HcTerm[] };
+    terms = Array.isArray(d.terminals) ? d.terminals : [];
+  } catch {}
+  hcCache.__autoDispatchHcLs = { at: Date.now(), terms };
+  return terms;
+}
+
+/** pid 의 부모들 (자기 포함, 최대 8단계) */
+function ancestors(pid: number): Set<number> {
+  const set = new Set<number>([pid]);
+  let cur = pid;
+  for (let i = 0; i < 8 && cur > 1; i++) {
+    try {
+      const pp = Number(execFileSync("ps", ["-o", "ppid=", "-p", String(cur)], { encoding: "utf-8", timeout: 3_000 }).trim());
+      if (!pp || set.has(pp)) break;
+      set.add(pp);
+      cur = pp;
+    } catch {
+      break;
+    }
+  }
+  return set;
+}
+
+/**
+ * 환경변수에 HC_TERMINAL_ID 가 없는 세션(실측: 재부팅 뒤 Herdr 가 되살린 탭의 셸은 변수가 빠져 있다)을
+ * 부모 프로세스를 따라 올라가 같은 폴더의 Herdr 터미널과 맞춰 찾는다. 찾은 결과는 pid·시작 시각별로 기억한다
+ */
+function herdrTerminalByParents(pid: number, startedAt: string, cwd: string, terms: HcTerm[]): string | null {
+  const cache = (hcCache.__autoDispatchPidTarget ??= new Map<string, string>());
+  const key = `${pid}:${startedAt}`;
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const chain = ancestors(pid);
+  for (const t of terms) {
+    if (!t.address || t.state !== "live" || real(String(t.cwd ?? "")) !== cwd) continue;
+    try {
+      const d = JSON.parse(
+        execFileSync(HC_BIN, ["get", t.address], { encoding: "utf-8", timeout: 5_000, maxBuffer: 1 << 20 }),
+      ) as { pid?: number; foreground?: { pid?: number } };
+      if ((d.pid && chain.has(d.pid)) || (d.foreground?.pid && chain.has(d.foreground.pid))) {
+        cache.set(key, t.address);
+        return t.address;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+/**
+ * 이 프로젝트 폴더(또는 그 하위 폴더)에서 돌고 있는 대화형 Claude Code 세션.
+ * - 내가 연 탭('자동 · ' 공간이 아닌 것)에 세션이 있으면 그것만 쓴다 (자동 공간 세션은 내 탭이 없을 때만)
+ * - 같은 대화(sessionId)가 두 탭에 떠 있으면 하나로 본다: 내 탭을 고르고, 둘 중 하나라도 일하는 중이면 일하는 중
+ * - 쉬는 중·최근 순
+ */
 export function findSessions(projectPaths: string[]): LiveSession[] {
   const roots = projectPaths.map(real);
   const herdrInstalled = existsSync(HC_BIN);
-  const found: LiveSession[] = [];
+  type Raw = Omit<LiveSession, "target" | "where"> & { target: SessionTarget | null; startedAt: string };
+  const raws: Raw[] = [];
   let files: string[] = [];
   try {
     files = readdirSync(SESSIONS_DIR).filter((f) => /^\d+\.json$/.test(f));
@@ -476,19 +566,62 @@ export function findSessions(projectPaths: string[]): LiveSession[] {
     const cwd = real(rawCwd);
     if (!roots.some((r) => cwd === r || cwd.startsWith(r + path.sep))) continue;
     const target = sessionTarget(pid);
-    if (!target) continue;
     // Herdr 가 있으면 예전 cmux 탭 세션은 쓰지 않는다 → 그 프로젝트는 Herdr 에 새 세션을 연다
-    if (target.kind === "cmux" && herdrInstalled) continue;
+    if (target?.kind === "cmux" && herdrInstalled) continue;
+    if (!target && !herdrInstalled) continue;
     const updatedAt = Number(d.statusUpdatedAt ?? d.updatedAt ?? 0);
-    found.push({
+    const sessionId = String(d.sessionId ?? "");
+    raws.push({
       pid,
-      status: effectiveStatus(String(d.status ?? ""), updatedAt, rawCwd, String(d.sessionId ?? "")),
+      status: effectiveStatus(String(d.status ?? ""), updatedAt, rawCwd, sessionId),
       cwd,
+      rawCwd,
+      sessionId,
       target,
       updatedAt,
+      startedAt: String(d.startedAt ?? ""),
     });
   }
-  return found.sort(
+  if (raws.length === 0) return [];
+
+  // Herdr 탭 위치는 변수가 빠진 세션이 있거나 고를 게 둘 이상일 때만 묻는다
+  const needHc = herdrInstalled && (raws.length > 1 || raws.some((r) => !r.target));
+  const terms = needHc ? hcList() : [];
+  const whereOf = (address: string) => String(terms.find((t) => t.address === address)?.where ?? "");
+  const found: LiveSession[] = [];
+  for (const r of raws) {
+    let target = r.target;
+    if (!target) {
+      const address = herdrTerminalByParents(r.pid, r.startedAt, r.cwd, terms);
+      if (!address) continue;
+      target = { kind: "herdr", terminal: address };
+    }
+    const { startedAt: _s, ...rest } = r;
+    void _s;
+    found.push({ ...rest, target, where: target.kind === "herdr" ? whereOf(target.terminal) : "" });
+  }
+
+  // 같은 대화가 두 탭에 떠 있으면 하나로: 내 탭 > 쉬는 중 > 최근. 하나라도 일하는 중이면 일하는 중
+  const bySession = new Map<string, LiveSession[]>();
+  for (const s of found) {
+    const k = s.sessionId || `pid:${s.pid}`;
+    bySession.set(k, [...(bySession.get(k) ?? []), s]);
+  }
+  const merged: LiveSession[] = [];
+  for (const group of bySession.values()) {
+    const pick = [...group].sort(
+      (a, b) =>
+        Number(isAutoTab(a.where)) - Number(isAutoTab(b.where)) ||
+        Number(b.status === "idle") - Number(a.status === "idle") ||
+        b.updatedAt - a.updatedAt,
+    )[0];
+    const busy = group.find((s) => s.status !== "idle");
+    merged.push(busy ? { ...pick, status: busy.status } : pick);
+  }
+
+  const mine = merged.filter((s) => !isAutoTab(s.where));
+  const pool = mine.length > 0 ? mine : merged;
+  return pool.sort(
     (a, b) =>
       Number(b.status === "idle") - Number(a.status === "idle") ||
       b.updatedAt - a.updatedAt,
@@ -752,15 +885,20 @@ async function handleRow(row: AutoDispatchRow, now: Date): Promise<void> {
     const pendingReply = lastSent !== null && myLast < Date.parse(lastSent);
     const withFiles = await attachLocalPaths(sliced);
     const prompt = buildDispatchPrompt(mode, row, withFiles, main, autoDeploy, related, { pendingReply, replyOnly });
+    // 넣기 직전 대화 기록 크기: 이 뒤에 처음 나오는 턴 종료가 이번 처리의 끝이다 (끝 알림용)
+    const offset = fileSizeOrNull(idle.rawCwd, idle.sessionId);
     const r = await pasteInto(idle.target, prompt);
     if (r.ok) {
-      finishAutoDispatch(
+      const logId = finishAutoDispatch(
         row.chat_id,
         row.room_name,
         `sent_${mode}`,
         idle.cwd,
         `pid ${idle.pid}, 메시지 ${sliced.length}개`,
       );
+      if (offset !== null) {
+        watchDispatch(logId, { sessionId: idle.sessionId, cwd: idle.rawCwd, where: idle.where, offset });
+      }
       console.log(
         `[auto] ${path.basename(idle.cwd)} 세션에 /${replyOnly ? "kr" : mode} 넣음 (메시지 ${sliced.length}개)`,
       );
@@ -874,11 +1012,124 @@ async function guardedHandle(row: AutoDispatchRow, now: Date): Promise<boolean> 
   }
 }
 
+// ─── 끝 알림: 세션에 넣은 일이 끝나면 텔레그램으로 알린다 ─────────────────────
+
+/** 이 시간 안에 안 끝나면 지켜보기를 그만둔다 (알림 없음) */
+const WATCH_MAX_MS = 12 * 60 * 60 * 1000;
+/** 한 번에 읽는 대화 기록 최대 크기 (큰 턴은 여러 tick 에 나눠 읽는다) */
+const WATCH_READ_MAX = 8 * 1024 * 1024;
+
+function fileSizeOrNull(cwd: string, sessionId: string): number | null {
+  if (!sessionId) return null;
+  try {
+    return statSync(sessionFile(cwd, sessionId)).size;
+  } catch {
+    return null;
+  }
+}
+
+/** 답의 첫 줄을 알림용으로 다듬는다 (마크다운 기호 빼고 160자까지) */
+function firstLine(text: string): string {
+  const line = text.split("\n").map((l) => l.trim()).find((l) => l.length > 0) ?? "";
+  const plain = line.replace(/[*`#>]/g, "").replace(/\s+/g, " ").trim();
+  return plain.length > 160 ? `${plain.slice(0, 159)}…` : plain;
+}
+
+/**
+ * 대화 기록을 offset 부터 읽어 처음 나오는 턴 종료를 찾는다.
+ * 끝났으면 { done: true, at, line }, 아직이면 다음에 이어 읽을 위치와 지금까지 본 마지막 답 첫 줄
+ */
+export function scanTurnEnd(
+  file: string,
+  offset: number,
+  lastLine: string | null,
+): { done: boolean; at: number | null; line: string | null; offset: number } {
+  let fd: number | null = null;
+  try {
+    fd = openSync(file, "r");
+    const size = fstatSync(fd).size;
+    if (size <= offset) return { done: false, at: null, line: lastLine, offset };
+    const len = Math.min(size - offset, WATCH_READ_MAX);
+    const buf = Buffer.alloc(len);
+    readSync(fd, buf, 0, len, offset);
+    // 끝까지 다 쓴 줄만 본다 (쓰는 중인 마지막 줄은 다음에)
+    const end = buf.lastIndexOf(0x0a);
+    if (end < 0) {
+      // 조각보다 긴 한 줄(실측: PDF 를 읽은 결과 한 줄이 12MB) → 그만큼 건너뛴다. 이어지는 조각의 앞부분은 해석에 실패해 무시된다
+      return { done: false, at: null, line: lastLine, offset: len === WATCH_READ_MAX ? offset + len : offset };
+    }
+    let line = lastLine;
+    let start = 0;
+    while (start <= end) {
+      const nl = buf.indexOf(0x0a, start);
+      const chunk = buf.subarray(start, nl);
+      start = nl + 1;
+      // 큰 줄(도구 결과 등)은 문자열로 바꾸기 전에 표식만 바이트로 찾는다
+      const isEnd = chunk.includes('"turn_duration"');
+      const isText = !isEnd && chunk.includes('"type":"assistant"') && chunk.includes('"type":"text"');
+      if (!isEnd && !isText) continue;
+      try {
+        const d = JSON.parse(chunk.toString("utf-8")) as {
+          type?: string;
+          subtype?: string;
+          timestamp?: string;
+          message?: { content?: { type?: string; text?: string }[] };
+        };
+        if (d.type === "system" && d.subtype === "turn_duration" && d.timestamp) {
+          return { done: true, at: Date.parse(d.timestamp), line, offset: offset + start };
+        }
+        if (d.type === "assistant") {
+          const texts = (d.message?.content ?? []).filter((c) => c.type === "text" && c.text?.trim());
+          const t = texts[texts.length - 1]?.text;
+          if (t) line = firstLine(t);
+        }
+      } catch {}
+    }
+    return { done: false, at: null, line, offset: offset + end + 1 };
+  } catch {
+    return { done: false, at: null, line: lastLine, offset };
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
+/** 지켜보는 줄마다 끝났는지 보고, 끝났으면 탭 위치와 결과 첫 줄을 알린다. 내용은 로그에 남기지 않는다 */
+async function checkDispatchWatches(now: Date): Promise<void> {
+  for (const w of listDispatchWatches()) {
+    if (now.getTime() - Date.parse(w.at) > WATCH_MAX_MS) {
+      closeDispatchWatch(w.id, "expired");
+      continue;
+    }
+    const r = scanTurnEnd(sessionFile(w.session_cwd, w.session_id), w.scan_offset, w.result_line);
+    if (!r.done) {
+      if (r.offset !== w.scan_offset || r.line !== w.result_line) advanceDispatchWatch(w.id, r.offset, r.line);
+      continue;
+    }
+    closeDispatchWatch(w.id, now.toISOString());
+    const tab = w.where_label || path.basename(w.session_cwd);
+    const baseUrl = getSetting("app_url") || "http://localhost:3032";
+    await sendPush({
+      title: `자동 처리 끝 · ${w.room_name || channelLabel(w.chat_id)}`,
+      message: `${tab} 탭에서 끝났어.${r.line ? `\n${r.line}` : ""}`,
+      // ntfy 토픽은 공개라 결과 내용은 빼고 보낸다
+      fallbackMessage: `${tab} 탭에서 끝났어.`,
+      click: `${baseUrl}/?chat=${encodeURIComponent(w.chat_id)}`,
+    }).catch(() => false);
+    console.log(`[auto] ${path.basename(w.session_cwd)} 처리 끝 — 알림 보냄`);
+  }
+}
+
 /** 워커 tick 마다 부른다. 2분이 지난 대기열만 처리 */
 export async function processAutoDispatch(
   now: Date = new Date(),
 ): Promise<void> {
   g.__autoDispatchLastTick = now.toISOString();
+  // 끝 알림은 자동 처리를 꺼도 이미 넣은 일에 대해서는 보낸다
+  try {
+    await checkDispatchWatches(now);
+  } catch (e) {
+    console.error("[auto] 끝 알림 확인 에러:", e instanceof Error ? e.message : e);
+  }
   if (!isAutoDispatchOn()) return;
   for (const row of listAutoDispatch()) {
     // '지금 실행'을 눌렀거나 새 세션을 이미 띄운 방은 2분 모으기를 건너뛴다 (띄운 세션이 뜨는 대로 넣게)

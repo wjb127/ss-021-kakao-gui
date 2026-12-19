@@ -15,6 +15,8 @@ interface PushOptions {
   priority?: "low" | "default" | "high" | "urgent";
   // 호환용. 텔레그램은 사용 안 함
   tags?: string[];
+  // ntfy 로 대신 보낼 때 쓸 문구 (ntfy 토픽은 공개라 결과 내용을 빼고 싶을 때)
+  fallbackMessage?: string;
 }
 
 interface TelegramReplyMarkup {
@@ -87,7 +89,7 @@ async function sendNtfyFallback(opts: PushOptions): Promise<boolean> {
       body: JSON.stringify({
         topic,
         title: `${opts.title ?? "카카오 인박스"} (텔레그램 실패, 대신 보냄)`,
-        message: opts.message,
+        message: opts.fallbackMessage ?? opts.message,
         click: opts.click,
         priority: opts.priority === "high" || opts.priority === "urgent" ? 4 : opts.priority === "low" ? 2 : 3,
       }),
