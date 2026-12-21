@@ -31,6 +31,7 @@ import {
   getProjectPaths,
   getSetting,
   markAutoDispatchForced,
+  lastSentDispatch,
   lastSentDispatchAt,
   listAutoDispatch,
   setSetting,
@@ -51,6 +52,10 @@ const BUSY_NOTICE_MS = 30 * 60 * 1000;
 const BUSY_MAX_MS = 12 * 60 * 60 * 1000;
 /** 새로 띄운 세션이 준비되기를 기다리는 최대 시간 */
 const SPAWN_WAIT_MS = 3 * 60 * 1000;
+/** 다시 켠 세션은 세션 파일이 먼저 생기고 입력창은 조금 뒤에 뜬다 → 켠 뒤 이만큼은 넣지 않는다 */
+const SPAWN_SETTLE_MS = 10 * 1000;
+/** 다시 켠 뒤 세션이 떴는지 확인하는 간격 (워커 30초 주기를 기다리지 않고 뜨는 대로 넣는다) */
+const SPAWN_POLL_MS = 3 * 1000;
 /** 한 번에 넘기는 최대 메시지 수·메시지 하나 최대 글자 수 */
 const MAX_MESSAGES = 80;
 const MAX_CHARS = 3000;
@@ -878,6 +883,8 @@ async function handleRow(row: AutoDispatchRow, now: Date): Promise<void> {
   const related = paths.slice(1);
   const sessions = findSessions([main]);
   const idle = sessions.find((s) => s.status === "idle");
+  // 방금 다시 켠 세션이면 입력창이 뜰 때까지 잠깐 기다린다
+  if (row.spawned_at && sessions.length > 0 && now.getTime() - Date.parse(row.spawned_at) < SPAWN_SETTLE_MS) return;
   if (idle) {
     const mode = row.mode.startsWith("km") ? "km" : "st";
     // 지난번 세션에 넣은 뒤로 내 메시지가 없으면 = 이전 응대문구를 아직 안 보냄
@@ -996,6 +1003,20 @@ async function handleRow(row: AutoDispatchRow, now: Date): Promise<void> {
   console.log(
     `[auto] ${path.basename(paths[0])} 세션이 없어 ${revived.ok ? "원래 탭에서 다시 켬" : "새로 띄움"} — 준비되면 /km 으로 넣음`,
   );
+  followSpawn(row.chat_id);
+}
+
+/** 다시 켠 세션이 뜨는 대로 넣는다. 3초마다 보고, 대기열이 없어지거나(넣음·취소·실패) 3분이 지나면 그만둔다 */
+function followSpawn(chatId: string): void {
+  const startedAt = Date.now();
+  const step = async () => {
+    const row = getAutoDispatchRow(chatId);
+    if (!row?.spawned_at || Date.now() - startedAt > SPAWN_WAIT_MS) return;
+    const main = getProjectPaths(chatId).filter((p) => existsSync(p))[0];
+    if (main && findSessions([main]).some((s) => s.status === "idle")) await guardedHandle(row, new Date());
+    setTimeout(() => void step().catch((e) => console.error("[auto] 새 세션 확인 에러:", e instanceof Error ? e.message : e)), SPAWN_POLL_MS);
+  };
+  setTimeout(() => void step().catch((e) => console.error("[auto] 새 세션 확인 에러:", e instanceof Error ? e.message : e)), SPAWN_POLL_MS);
 }
 
 // 같은 방을 워커와 '지금 실행' 버튼이 동시에 처리해 두 번 넣지 않게 (HMR 에도 하나만)
@@ -1194,25 +1215,78 @@ export function autoDispatchStatus(chatId: string) {
   };
 }
 
-/** '지금 실행': 2분 대기를 건너뛰고 바로 처리한다. 대기열이 없으면 새로 만든다 */
+/** 세션 파일(~/.claude/sessions)에서 살아 있는 세션 하나를 찾는다 (sessionId 또는 pid). 없으면 null */
+function liveSessionRecord(match: { sessionId?: string; pid?: number }): { status: string } | null {
+  let files: string[] = [];
+  try {
+    files = readdirSync(SESSIONS_DIR).filter((f) => /^\d+\.json$/.test(f));
+  } catch {
+    return null;
+  }
+  for (const f of files) {
+    try {
+      const d = JSON.parse(readFileSync(path.join(SESSIONS_DIR, f), "utf-8")) as Record<string, unknown>;
+      const pid = Number(d.pid ?? f.replace(".json", ""));
+      const sessionId = String(d.sessionId ?? "");
+      if (match.sessionId ? sessionId !== match.sessionId : pid !== match.pid) continue;
+      if (!pid || !alive(pid)) continue;
+      const updatedAt = Number(d.statusUpdatedAt ?? d.updatedAt ?? 0);
+      return { status: effectiveStatus(String(d.status ?? ""), updatedAt, String(d.cwd ?? ""), sessionId) };
+    } catch {}
+  }
+  return null;
+}
+
+/**
+ * 지난번에 넣은 처리가 아직 살아 있는 그 세션에 실제로 들어가 있는가.
+ * - 받은 세션이 꺼졌거나(재부팅·탭 닫음) 다른 세션이면 null → 다시 넣어도 된다
+ * - 넣었다고 기록됐지만 그 세션 대화 기록에 프롬프트가 안 나왔으면 null (안 들어간 것)
+ */
+function previousDelivery(chatId: string): { at: string; busy: boolean } | null {
+  const prev = lastSentDispatch(chatId);
+  if (!prev) return null;
+  const pid = Number(/pid (\d+)/.exec(prev.detail ?? "")?.[1] ?? 0);
+  const rec = prev.session_id ? liveSessionRecord({ sessionId: prev.session_id }) : pid ? liveSessionRecord({ pid }) : null;
+  if (!rec) return null;
+  if (prev.session_id && prev.session_cwd && prev.scan_offset !== null && !prev.watch_started && !prev.notified_at) {
+    const file = sessionFile(prev.session_cwd, prev.session_id);
+    const r = scanTurnEnd(file, prev.scan_offset, null, false);
+    const size = statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+    // 끝까지 읽었는데도 넣은 프롬프트가 안 보이면 안 들어간 것 (덜 읽었으면 들어간 것으로 본다)
+    if (!r.started && r.offset >= size) return null;
+  }
+  return { at: prev.at, busy: rec.status !== "idle" };
+}
+
+/**
+ * '지금 실행': 2분 대기를 건너뛰고 바로 처리한다. 대기열이 없으면 새로 만든다.
+ * 문제가 생겼을 때 다시 누르면 풀리게: 새 세션을 기다리는 중이면 뜬 세션에 바로 넣고(3분 넘게 안 뜨면 다시 띄움),
+ * 지난번에 넣은 세션이 꺼졌거나 프롬프트가 안 들어갔으면 다시 넣는다
+ */
 export async function runAutoDispatchNow(chatId: string, roomName: string): Promise<{ ok: boolean; message: string }> {
   if (!isAutoDispatchOn()) return { ok: false, message: "설정의 전체 스위치가 꺼져 있어 실행하지 않았어요." };
   if (getProjectPaths(chatId).length === 0) return { ok: false, message: "연결된 프로젝트가 없어요." };
-  if (inFlight.has(chatId)) return { ok: false, message: "이미 처리 중이에요." };
-  // 마지막 고객 메시지 뒤로 이미 세션에 넣었고 그 세션이 살아 있으면 다시 넣지 않는다 (같은 요청이 겹쳐 들어가는 것 방지)
-  const lastSent = lastSentDispatchAt(chatId);
-  if (lastSent) {
-    const main = getProjectPaths(chatId).filter((p) => existsSync(p))[0];
+  if (inFlight.has(chatId)) return { ok: false, message: "지금 세션에 넣는 중이에요. 잠시 뒤 다시 확인해 줘." };
+  const main = getProjectPaths(chatId).filter((p) => existsSync(p))[0];
+  const pending = getAutoDispatchRow(chatId);
+
+  if (pending?.spawned_at) {
+    // 새 세션을 기다리는 중: 3분 넘게 안 떴으면 다시 띄우고, 떴으면 바로 넣는다
     const live = main ? findSessions([main]) : [];
-    if (live.length > 0) {
+    if (live.length === 0 && Date.now() - Date.parse(pending.spawned_at) >= SPAWN_WAIT_MS) {
+      updateAutoDispatch(chatId, { spawned_at: null });
+    }
+  } else {
+    // 같은 요청이 겹쳐 들어가지 않게: 마지막 고객 메시지 뒤로 넣은 처리가 그 세션에 살아 있을 때만 막는다
+    const prev = previousDelivery(chatId);
+    if (prev) {
       const all = await loadMessages(chatId);
       const lastCustomer = all.filter((m) => !m.is_from_me).reduce((t, m) => Math.max(t, Date.parse(m.timestamp) || 0), 0);
-      if (lastCustomer > 0 && lastCustomer <= Date.parse(lastSent)) {
-        const at = new Date(lastSent).toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit" });
-        const busy = live.some((x) => x.status !== "idle");
+      if (lastCustomer > 0 && lastCustomer <= Date.parse(prev.at)) {
+        const at = new Date(prev.at).toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit" });
         return {
           ok: false,
-          message: `${at}에 이미 ${path.basename(main)} 세션에 넣었어요 (${busy ? "지금 일하는 중" : "끝남"}). 새 고객 메시지가 오면 다시 넣어요. Herdr 에서 그 프로젝트 탭을 확인해 줘.`,
+          message: `${at}에 이미 ${main ? path.basename(main) : ""} 세션에 넣었어요 (${prev.busy ? "지금 일하는 중" : "끝남"}). 새 고객 메시지가 오면 다시 넣어요. Herdr 에서 그 프로젝트 탭을 확인해 줘.`,
         };
       }
     }
@@ -1224,7 +1298,12 @@ export async function runAutoDispatchNow(chatId: string, roomName: string): Prom
   await guardedHandle(row, new Date());
   const after = getAutoDispatchRow(chatId);
   if (after) {
-    return { ok: true, message: after.spawned_at ? "세션이 없어 새로 띄웠어요. 준비되면 넣어요." : "세션이 일하는 중이라 끝나면 넣어요." };
+    return {
+      ok: true,
+      message: after.spawned_at
+        ? "세션이 없어 다시 켰어요. 뜨는 대로(보통 30초 안) 넣어요. 안 들어가면 한 번 더 눌러 줘."
+        : "세션이 일하는 중이라 끝나면 넣어요.",
+    };
   }
   const last = autoDispatchLogFor(chatId, 1)[0];
   return { ok: !!last?.outcome.startsWith("sent_"), message: outcomeLabel(last?.outcome ?? "") };

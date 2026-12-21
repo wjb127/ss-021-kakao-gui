@@ -1584,6 +1584,26 @@ export function lastSentDispatchAt(chatId: string): string | null {
   return r?.at ?? null;
 }
 
+/** 이 방에서 마지막으로 세션에 넣은 기록 (받은 세션·끝 알림 상태 포함, 내용 없음). 없으면 null */
+export interface LastSentDispatch {
+  at: string;
+  detail: string | null;
+  session_id: string | null;
+  session_cwd: string | null;
+  scan_offset: number | null;
+  watch_started: number;
+  notified_at: string | null;
+}
+export function lastSentDispatch(chatId: string): LastSentDispatch | null {
+  return (
+    (getDb()
+      .prepare(
+        "SELECT at, detail, session_id, session_cwd, scan_offset, watch_started, notified_at FROM auto_dispatch_log WHERE chat_id = ? AND outcome LIKE 'sent_%' ORDER BY id DESC LIMIT 1",
+      )
+      .get(chatId) as LastSentDispatch | undefined) ?? null
+  );
+}
+
 export function recentAutoDispatchLog(limit = 30): {
   chat_id: string; room_name: string; outcome: string; project_path: string | null; detail: string | null; at: string;
 }[] {
