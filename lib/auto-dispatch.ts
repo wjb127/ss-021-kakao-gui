@@ -963,7 +963,10 @@ async function handleRow(row: AutoDispatchRow, now: Date): Promise<void> {
 
   // 살아 있는 세션 없음 → 새로 띄우고, 뜨면 다음 확인 때 /km 으로 넣는다
   if (row.spawned_at) {
-    if (now.getTime() - Date.parse(row.spawned_at) < SPAWN_WAIT_MS) return;
+    if (now.getTime() - Date.parse(row.spawned_at) < SPAWN_WAIT_MS) {
+      await answerTrustDialog(paths[0]);
+      return;
+    }
     finishAutoDispatch(
       row.chat_id,
       row.room_name,
@@ -1006,6 +1009,41 @@ async function handleRow(row: AutoDispatchRow, now: Date): Promise<void> {
   followSpawn(row.chat_id);
 }
 
+const TRUST_OPTION = "Yes, I trust this folder";
+const trustAnsweredAt = new Map<string, number>();
+
+/**
+ * 처음 여는 폴더면 Claude Code 가 '이 폴더를 믿냐' 확인창을 띄우고 멈춘다 (기본 선택이 '아니오, 끝내기'라 그대로 두면 꺼진다).
+ * 새 세션을 기다리는 동안, 방에 연결된 프로젝트 폴더 탭의 현재 화면 맨 아래에 그 확인창이 떠 있을 때만 '믿음'을 고른다
+ */
+async function answerTrustDialog(cwd: string): Promise<void> {
+  if (!existsSync(HC_BIN)) return;
+  const root = real(cwd);
+  const list = await hcJson(["ls", "--json"]);
+  const terms = Array.isArray(list?.terminals) ? (list!.terminals as Record<string, unknown>[]) : [];
+  for (const t of terms) {
+    const address = String(t.address ?? "");
+    if (!address || t.state !== "live" || real(String(t.cwd ?? "")) !== root) continue;
+    // 같은 확인창에 두 번 누르지 않게 (워커와 빠른 확인이 겹칠 때)
+    if (Date.now() - (trustAnsweredAt.get(address) ?? 0) < 15_000) continue;
+    const screen = await new Promise<string>((resolve) =>
+      execFile(HC_BIN, ["read", address], { timeout: 10_000, maxBuffer: 1 << 20 }, (err, stdout) => resolve(err ? "" : String(stdout))),
+    );
+    const lines = screen.split("\n").map((l) => l.trim());
+    while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+    const last = lines[lines.length - 1] ?? "";
+    // 확인창이 지금 떠 있어야 한다 (꺼진 뒤 셸로 돌아온 화면이면 마지막 줄이 프롬프트다)
+    if (!last.startsWith("Enter to confirm") || !lines.slice(-8).some((l) => l.includes(TRUST_OPTION))) continue;
+    const selected = lines.slice(-8).find((l) => l.startsWith("❯")) ?? "";
+    const keys = selected.includes(TRUST_OPTION) ? ["enter"] : ["down", "enter"];
+    trustAnsweredAt.set(address, Date.now());
+    const r = await new Promise<boolean>((resolve) =>
+      execFile(HC_BIN, ["keys", address, ...keys], { timeout: 10_000 }, (err) => resolve(!err)),
+    );
+    console.log(`[auto] ${path.basename(root)} 처음 여는 폴더라 신뢰 확인창에서 '믿음' 선택${r ? "" : " 실패"}`);
+  }
+}
+
 /** 다시 켠 세션이 뜨는 대로 넣는다. 3초마다 보고, 대기열이 없어지거나(넣음·취소·실패) 3분이 지나면 그만둔다 */
 function followSpawn(chatId: string): void {
   const startedAt = Date.now();
@@ -1014,6 +1052,7 @@ function followSpawn(chatId: string): void {
     if (!row?.spawned_at || Date.now() - startedAt > SPAWN_WAIT_MS) return;
     const main = getProjectPaths(chatId).filter((p) => existsSync(p))[0];
     if (main && findSessions([main]).some((s) => s.status === "idle")) await guardedHandle(row, new Date());
+    else if (main) await answerTrustDialog(main);
     setTimeout(() => void step().catch((e) => console.error("[auto] 새 세션 확인 에러:", e instanceof Error ? e.message : e)), SPAWN_POLL_MS);
   };
   setTimeout(() => void step().catch((e) => console.error("[auto] 새 세션 확인 에러:", e instanceof Error ? e.message : e)), SPAWN_POLL_MS);
