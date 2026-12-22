@@ -15,6 +15,7 @@ import { extractRequestsForChat, isExtractEnabled } from "./request-extractor";
 import { importExternalEvents } from "./external-import";
 import { importSmsMessages } from "./sms-import";
 import { importMail } from "./mail-import";
+import { importTelegramMessages } from "./telegram-import";
 import { noteClientIncoming, processAutoDispatch } from "./auto-dispatch";
 
 const DEFAULT_POLL_SEC = 30;
@@ -106,6 +107,16 @@ async function tick(state: { running: boolean }): Promise<void> {
       }
     } catch (e) {
       console.error("[worker] 문자 가져오기 에러:", e);
+    }
+
+    // 텔레그램 수집기 DB → 텔레그램 대화방. 워커 ON/OFF 와 무관 (고객 방 알림만 worker_enabled 를 따름)
+    try {
+      const r = await importTelegramMessages(new Date(), { pollIntervalMs: getPollIntervalMs() });
+      if (r.imported > 0 || r.pushed > 0) {
+        console.log(`[worker] 텔레그램 가져옴 ${r.imported}건 (대화방 ${r.chats}, 알림 ${r.pushed})`);
+      }
+    } catch (e) {
+      console.error("[worker] 텔레그램 가져오기 에러:", e instanceof Error ? e.message : e);
     }
 
     // 지메일·네이버 메일(IMAP) → 메일 대화방. 1분에 한 번만 서버를 연다. 기다리지 않는다

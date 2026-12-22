@@ -153,11 +153,12 @@ export function setRoomAutoFlag(
 function channelLabel(chatId: string): string {
   if (chatId.startsWith("manual_sms_")) return "문자";
   if (chatId.startsWith("manual_mail_")) return "메일";
+  if (chatId.startsWith("manual_tg_")) return "텔레그램";
   if (chatId.startsWith("manual_")) return "외부 채팅";
   return "카톡";
 }
 
-/** 고객 방에 새 메시지가 왔다는 신호. 알림을 보내는 세 곳(카톡·문자·메일)에서 부른다 */
+/** 고객 방에 새 메시지가 왔다는 신호. 알림을 보내는 네 곳(카톡·문자·메일·텔레그램)에서 부른다 */
 export function noteClientIncoming(
   chatId: string,
   roomName: string,

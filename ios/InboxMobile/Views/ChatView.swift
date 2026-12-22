@@ -497,17 +497,17 @@ struct ChatView: View {
         }
     }
 
-    /// 하단: 카톡 작성창(관리자·카톡 방), 메일 답장창(관리자·메일 방), 문자 방 읽기 전용 안내
+    /// 하단: 카톡 작성창(관리자·카톡 방), 메일 답장창(관리자·메일 방), 문자·텔레그램 방 읽기 전용 안내
     @ViewBuilder private var bottomBar: some View {
         if store.isAdmin && room.canSendKakao {
             composer
         } else if room.channel == .mail && store.isAdmin {
             MailComposerBar(room: room, replyTo: $mailReplyTo)
                 .id(room.id)
-        } else if room.channel == .sms {
+        } else if room.channel == .sms || room.channel == .telegram {
             HStack(spacing: 6) {
                 ChannelBadge(channel: room.channel, size: 15)
-                Text("문자 방은 읽기 전용 · 답장은 아이폰 메시지 앱에서")
+                Text(room.channel == .sms ? "문자 방은 읽기 전용 · 답장은 아이폰 메시지 앱에서" : "텔레그램 방은 읽기 전용 · 답장은 텔레그램 앱에서")
                     .font(.system(size: 12))
                     .foregroundColor(CraftTheme.textMuted)
                 Spacer()

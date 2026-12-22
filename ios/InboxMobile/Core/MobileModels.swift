@@ -56,7 +56,7 @@ enum MessageChannel: String, CaseIterable {
     }
 
     /// 아직 수집을 안 붙인 채널은 메뉴에서 고를 수 없다
-    var connected: Bool { self != .telegram }
+    var connected: Bool { true }
 }
 
 struct Board: Decodable, Equatable {
@@ -94,6 +94,7 @@ struct Room: Decodable, Identifiable, Hashable {
     var channel: MessageChannel {
         if id.hasPrefix("manual_sms_") { return .sms }
         if id.hasPrefix("manual_mail_") { return .mail }
+        if id.hasPrefix("manual_tg_") { return .telegram }
         if id.hasPrefix("manual_") { return .external }
         return .kakao
     }
@@ -113,6 +114,7 @@ struct Room: Decodable, Identifiable, Hashable {
     var avatarSymbol: String {
         if id.hasPrefix("manual_sms_") { return "message.fill" }
         if id.hasPrefix("manual_mail_") { return "envelope.fill" }
+        if id.hasPrefix("manual_tg_") { return "paperplane.fill" }
         if id.hasPrefix("manual_") { return "bubble.left.fill" }
         return member_count > 2 ? "person.2.fill" : "person.fill"
     }

@@ -261,6 +261,8 @@ struct RoomListView: View {
             ? "message.fill"
             : room.id.hasPrefix("manual_mail_")
             ? "envelope.fill"
+            : room.id.hasPrefix("manual_tg_")
+            ? "paperplane.fill"
             : room.id.hasPrefix("manual_")
             ? "bubble.left.fill"
             : (room.member_count > 2 ? "person.2.fill" : "person.fill")
@@ -974,7 +976,7 @@ enum MessageChannel: String, CaseIterable {
     }
 
     /// 아직 수집을 안 붙인 채널은 드롭다운에서 고를 수 없다
-    var connected: Bool { self != .telegram }
+    var connected: Bool { true }
 }
 
 struct ChannelBadge: View {

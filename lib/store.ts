@@ -175,7 +175,7 @@ export function getSmsUnreadCounts(): Map<string, number> {
     .prepare(
       `SELECT m.chat_id AS chat_id, COUNT(*) AS n FROM messages m
        LEFT JOIN sms_reads r ON r.chat_id = m.chat_id
-       WHERE (m.chat_id LIKE 'manual_sms_%' OR m.chat_id LIKE 'manual_mail_%') AND m.is_from_me = 0
+       WHERE (m.chat_id LIKE 'manual_sms_%' OR m.chat_id LIKE 'manual_mail_%' OR m.chat_id LIKE 'manual_tg_%') AND m.is_from_me = 0
          AND (r.read_at IS NULL OR m.timestamp > r.read_at)
        GROUP BY m.chat_id`,
     )
@@ -276,6 +276,12 @@ export function markSmsReadUntil(chatId: string, until: string): void {
     .run(chatId, until);
 }
 
+/** 이 수동 대화방(manual_*)이 이미 있나 */
+export function hasManualChat(id: string): boolean {
+  return !!getDb().prepare("SELECT 1 FROM manual_chats WHERE id = ?").get(id);
+}
+
+/** 문자·텔레그램처럼 수집기가 채우는 대화방을 만들거나 갱신한다 (이름은 비어 있지 않을 때만, 마지막 시각은 더 최근일 때만) */
 export function upsertSmsChat(id: string, displayName: string, lastMessageAt: string): void {
   const db = getDb();
   db.prepare(
