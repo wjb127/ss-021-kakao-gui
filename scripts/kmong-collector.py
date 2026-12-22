@@ -1,0 +1,255 @@
+# 크몽 수집기: ego lite(사용자 로그인 세션이 있는 브라우저)로 크몽 메시지함 API 를 조회해 ~/.kakaocli/kmong.db 에 쌓는다.
+# LaunchAgent(com.kakao-gui.kmong)가 1분마다 깨운다. 실제 조회는 아래 둘 중 하나일 때만 한다 (크몽에 요청을 적게 보내려고)
+#   1) 맥 알림 수집기(collector.db events)에 새 크몽 알림이 들어왔을 때
+#   2) 마지막 조회 뒤 30분이 지났을 때 (알림을 놓친 경우 대비)
+# 서버(lib/kmong-import.ts)가 이 DB 를 읽기 전용으로 가져가 manual_kmong_<대화번호> 방에 넣는다.
+#
+# 안전 규칙
+# - 조회(GET)만 한다. 허용 주소: /api/v5/inbox-groups?page=N, /api/v5/inbox-groups/<번호>/messages?page=N
+#   (같은 화면 코드에 대화 삭제·메시지 보내기·읽음 처리(PUT .../read) 주소가 있다. 절대 부르지 않는다)
+# - 크몽 메시지함 화면은 열지 않는다 (대화가 자동으로 열려 읽음 처리될 수 있음). 빈 페이지(robots.txt)에서 조회한다
+# - 안읽음 대화: 원문 조회가 읽음 처리를 하는지 처음 한 번 확인한다 (meta read_safe)
+#     안읽음이 유지되면 read_safe=1 → 이후 바로 가져온다
+#     안읽음이 풀리면 read_safe=0 → 안읽음 대화는 사용자가 크몽에서 읽은 뒤에만 가져온다
+# ★ 메시지 내용·고객 이름은 표준 출력·오류에 찍지 않는다 (LaunchAgent 로그 파일에 남는다)
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import time
+from datetime import datetime
+
+HOME = os.path.expanduser("~")
+DB_PATH = os.environ.get("KMONG_COLLECTOR_DB", os.path.join(HOME, ".kakaocli", "kmong.db"))
+EVENTS_DB = os.path.join(HOME, ".kakaocli", "collector.db")
+EGO = os.environ.get("EGO_BROWSER", os.path.join(HOME, ".local", "bin", "ego-browser"))
+FALLBACK_SEC = 30 * 60
+BACKFILL_DAYS = 30
+RUN_TIMEOUT_SEC = 240
+
+
+def log(msg: str) -> None:
+    print(f"{datetime.now().strftime('%m-%d %H:%M:%S')} {msg}", flush=True)
+
+
+def open_db() -> sqlite3.Connection:
+    os.umask(0o077)
+    db = sqlite3.connect(DB_PATH, timeout=5)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS km_messages (
+          seq         INTEGER NOT NULL,              -- 넣을 때마다 커지는 번호 (서버 가져오기 커서)
+          group_id    TEXT NOT NULL,                 -- 크몽 대화번호 (inbox_group_id)
+          mid         INTEGER NOT NULL,              -- 크몽 메시지 번호 (MID)
+          partner     TEXT,                          -- 상대 크몽 닉네임
+          is_mine     INTEGER NOT NULL DEFAULT 0,
+          text        TEXT,
+          files       TEXT,                          -- 첨부 파일 이름 JSON 배열
+          action      TEXT,                          -- MESSAGE | REQUEST | RELATED_ORDER | ...
+          at          TEXT NOT NULL,                 -- 보낸 시각 ISO (+09:00, 분 단위)
+          PRIMARY KEY (group_id, mid)
+        );
+        CREATE INDEX IF NOT EXISTS km_messages_seq ON km_messages(seq);
+        CREATE TABLE IF NOT EXISTS km_groups (
+          group_id    TEXT PRIMARY KEY,
+          partner     TEXT,
+          last_at     TEXT,                          -- 목록의 created_at (마지막 메시지 시각, UTC)
+          is_unread   INTEGER NOT NULL DEFAULT 0,
+          synced_at   TEXT                           -- 원문을 가져온 기준 last_at (같으면 다시 안 가져옴)
+        );
+        CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+        """
+    )
+    return db
+
+
+def get_meta(db, key, default=""):
+    row = db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    return row[0] if row and row[0] is not None else default
+
+
+def set_meta(db, key, value):
+    db.execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, str(value)))
+    db.commit()
+
+
+def latest_kmong_event() -> int:
+    """맥 알림 수집기에 쌓인 크몽 알림의 마지막 번호 (없으면 0)"""
+    if not os.path.exists(EVENTS_DB):
+        return 0
+    try:
+        con = sqlite3.connect(f"file:{EVENTS_DB}?mode=ro", uri=True, timeout=5)
+        try:
+            row = con.execute("SELECT MAX(id) FROM events WHERE channel = 'kmong'").fetchone()
+        finally:
+            con.close()
+        return int(row[0] or 0)
+    except sqlite3.Error as e:
+        log(f"알림 DB 읽기 실패: {type(e).__name__}")
+        return 0
+
+
+# ego lite 안에서 도는 스크립트. INPUT 자리에 JSON 을 넣는다. 결과는 KMONG_JSON: 한 줄로 낸다
+EGO_SCRIPT = r"""
+const INPUT = __INPUT__;
+const ALLOWED = [/^\/api\/v5\/inbox-groups\?page=\d+$/, /^\/api\/v5\/inbox-groups\/\d+\/messages\?page=\d+$/];
+const out = { groups: [], readSafe: INPUT.readSafe, error: "" };
+const task = await taskSpace("크몽 인박스 수집");
+try {
+  const page = task.page("p1");
+  await page.goto("https://kmong.com/robots.txt");
+  async function get(path) {
+    if (!ALLOWED.some((re) => re.test(path))) throw new Error("허용 안 된 주소");
+    await new Promise((r) => setTimeout(r, 300)); // 크몽에 몰아서 보내지 않게
+    const r = await page.fetch(path, { method: "GET", timeout: 15000 });
+    if (r.status === 401 || r.status === 403) { const e = new Error("unauthorized"); e.code = "unauthorized"; throw e; }
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    try { return JSON.parse(r.body); } catch { const e = new Error("unauthorized"); e.code = "unauthorized"; throw e; }
+  }
+  const cutoff = Date.now() - INPUT.backfillDays * 86400000;
+  // 1) 목록: 처음엔 30일 안 대화까지 (최대 5쪽), 그 뒤엔 1쪽
+  const list = [];
+  const maxListPages = INPUT.firstRun ? 5 : 1;
+  for (let p = 1; p <= maxListPages; p++) {
+    const j = await get(`/api/v5/inbox-groups?page=${p}`);
+    const rows = j.inbox_groups || [];
+    list.push(...rows);
+    if (!rows.length || p >= (j.last_page || 1) || Date.parse(rows[rows.length - 1].created_at) < cutoff) break;
+  }
+  const kst = (s) => {
+    const m = /^(\d{2})\.(\d{2})\.(\d{2}) (\d{2}):(\d{2})$/.exec(String(s || ""));
+    return m ? `20${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:00+09:00` : null;
+  };
+  async function fetchMessages(gid, knownMid) {
+    const msgs = [];
+    for (let p = 1; p <= 4; p++) {
+      const j = await get(`/api/v5/inbox-groups/${gid}/messages?page=${p}`);
+      const rows = j.messages || [];
+      for (const m of rows) {
+        const at = kst(m.sent_at);
+        if (!at || m.MID <= knownMid) continue;
+        msgs.push({ mid: m.MID, mine: !!m.is_mine, text: m.message || "", action: m.action || "", files: (m.files || []).map((f) => f.file_name || "파일"), at });
+      }
+      const oldest = rows[0];
+      if (!rows.length || p >= (j.last_page || 1)) break;
+      if (oldest.MID <= knownMid) break;
+      if (!knownMid && Date.parse(kst(oldest.sent_at) || 0) < cutoff) break;
+    }
+    return msgs;
+  }
+  // 2) 바뀐 대화만 원문 조회
+  for (const g of list) {
+    const gid = String(g.inbox_group_id);
+    if (Date.parse(g.created_at) < cutoff) continue;
+    const known = INPUT.known[gid] || { lastAt: "", synced: "", mid: 0 };
+    const item = { gid, partner: g.partner?.username || "", lastAt: g.created_at, unread: !!g.is_unread, messages: null };
+    out.groups.push(item);
+    if (known.synced === g.created_at) continue;
+    if (g.is_unread && out.readSafe === "0") continue;
+    if (g.is_unread && out.readSafe === "") {
+      // 처음 만난 안읽음 대화: 원문 조회 뒤 안읽음이 유지되는지 확인
+      item.messages = await fetchMessages(gid, known.mid);
+      const again = (await get("/api/v5/inbox-groups?page=1")).inbox_groups || [];
+      const after = again.find((x) => String(x.inbox_group_id) === gid);
+      out.readSafe = after && after.is_unread ? "1" : "0";
+      continue;
+    }
+    item.messages = await fetchMessages(gid, known.mid);
+  }
+} catch (e) {
+  out.error = e.code === "unauthorized" ? "unauthorized" : String(e.message || e).slice(0, 80);
+} finally {
+  await task.finish({ keep: [] });
+}
+console.log("KMONG_JSON:" + JSON.stringify(out));
+"""
+
+
+def run_ego(payload: dict) -> dict:
+    script = EGO_SCRIPT.replace("__INPUT__", json.dumps(payload))
+    env = dict(os.environ)
+    env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + env.get("PATH", "")
+    p = subprocess.run([EGO, "nodejs"], input=script, capture_output=True, text=True, timeout=RUN_TIMEOUT_SEC, env=env)
+    # ego 는 스크립트의 console.log 를 오류 출력(stderr)으로 낸다 → 두 출력 모두에서 찾는다
+    for line in (p.stdout + "\n" + p.stderr).splitlines():
+        if line.startswith("KMONG_JSON:"):
+            return json.loads(line[len("KMONG_JSON:"):])
+    # 결과 줄이 없으면 ego 실행 자체가 실패. 출력에 대화 내용이 섞일 수 있어 종료 코드만 남긴다
+    raise RuntimeError(f"ego 실행 실패 (exit {p.returncode}, 결과 줄 없음)")
+
+
+def main() -> int:
+    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    db = open_db()
+    now = time.time()
+    event_id = latest_kmong_event()
+    last_event = int(get_meta(db, "last_event_id", "0") or 0)
+    last_run = float(get_meta(db, "last_run", "0") or 0)
+    first_run = get_meta(db, "first_done", "") != "1"
+    set_meta(db, "heartbeat", int(now))
+    if not first_run and event_id <= last_event and now - last_run < FALLBACK_SEC:
+        return 0
+    reason = "처음" if first_run else ("크몽 알림" if event_id > last_event else "30분 확인")
+
+    known = {}
+    for gid, last_at, synced in db.execute("SELECT group_id, last_at, synced_at FROM km_groups"):
+        known[gid] = {"lastAt": last_at or "", "synced": synced or "", "mid": 0}
+    for gid, mid in db.execute("SELECT group_id, MAX(mid) FROM km_messages GROUP BY group_id"):
+        known.setdefault(gid, {"lastAt": "", "synced": "", "mid": 0})["mid"] = int(mid or 0)
+
+    try:
+        res = run_ego({"known": known, "readSafe": get_meta(db, "read_safe", ""), "firstRun": first_run, "backfillDays": BACKFILL_DAYS})
+    except Exception as e:
+        log(f"조회 실패: {type(e).__name__}: {str(e)[:120]}")
+        set_meta(db, "source_error", "ego")
+        return 1
+
+    if res.get("error"):
+        log(f"조회 에러: {res['error']}")
+        set_meta(db, "source_error", res["error"])
+        # 로그인이 풀렸으면 30분 동안 다시 두드리지 않는다
+        set_meta(db, "last_run", int(now))
+        set_meta(db, "last_event_id", event_id)
+        return 1
+
+    prev_safe = get_meta(db, "read_safe", "")
+    if res.get("readSafe", "") != prev_safe:
+        set_meta(db, "read_safe", res.get("readSafe", ""))
+        log("읽음 시험: 원문 조회 뒤에도 안읽음 유지" if res.get("readSafe") == "1" else "읽음 시험: 원문 조회가 읽음 처리를 함 — 안읽음 대화는 읽은 뒤에만 가져옴")
+
+    seq = (db.execute("SELECT COALESCE(MAX(seq), 0) FROM km_messages").fetchone()[0] or 0)
+    added = 0
+    fetched = 0
+    with db:
+        for g in res.get("groups", []):
+            gid = g["gid"]
+            synced = None
+            if g.get("messages") is not None:
+                fetched += 1
+                synced = g["lastAt"]
+                for m in g["messages"]:
+                    seq += 1
+                    cur = db.execute(
+                        """INSERT OR IGNORE INTO km_messages (seq, group_id, mid, partner, is_mine, text, files, action, at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (seq, gid, m["mid"], g["partner"], 1 if m["mine"] else 0, m["text"], json.dumps(m["files"], ensure_ascii=False), m["action"], m["at"]),
+                    )
+                    added += cur.rowcount
+            db.execute(
+                """INSERT INTO km_groups (group_id, partner, last_at, is_unread, synced_at) VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(group_id) DO UPDATE SET partner = excluded.partner, last_at = excluded.last_at,
+                     is_unread = excluded.is_unread, synced_at = COALESCE(excluded.synced_at, km_groups.synced_at)""",
+                (gid, g["partner"], g["lastAt"], 1 if g["unread"] else 0, synced),
+            )
+    set_meta(db, "source_error", "")
+    set_meta(db, "last_run", int(now))
+    set_meta(db, "last_event_id", event_id)
+    set_meta(db, "first_done", "1")
+    log(f"{reason}: 대화 {len(res.get('groups', []))}개 확인, {fetched}개 원문 조회, 새 메시지 {added}개")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

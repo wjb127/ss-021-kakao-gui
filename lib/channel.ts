@@ -18,7 +18,7 @@ export const CHANNELS: Array<{
   { value: "external", title: "외부", letter: "外", bg: "#E0703A", fg: "#FFFFFF", connected: true },
 ];
 
-/** 방 ID → 채널. 문자 방 · 메일 방 · 텔레그램 방 · 붙여넣은 크몽 수동 대화(외부) · 그 밖은 카카오톡 */
+/** 방 ID → 채널. 문자 방 · 메일 방 · 텔레그램 방 · 크몽 방(수집 manual_kmong_·붙여넣은 수동 대화, 외부) · 그 밖은 카카오톡 */
 export function channelOf(chatId: string): MessageChannel {
   if (chatId.startsWith("manual_sms_")) return "sms";
   if (chatId.startsWith("manual_mail_")) return "mail";

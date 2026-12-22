@@ -111,10 +111,10 @@ struct ChatPaneView: View {
                     .id(room.id)
             }
             // 문자 방은 받기만 한다. 답장은 아이폰에서
-            if (room.channel == .sms || room.channel == .telegram) && inbox.selectedExternal == nil {
+            if (room.channel == .sms || room.channel == .telegram || room.id.hasPrefix("manual_kmong_")) && inbox.selectedExternal == nil {
                 HStack(spacing: 6) {
                     ChannelBadge(channel: room.channel, size: 15)
-                    Text(room.channel == .sms ? "문자 방은 읽기 전용 · 답장은 아이폰에서" : "텔레그램 방은 읽기 전용 · 답장은 텔레그램 앱에서")
+                    Text(room.channel == .sms ? "문자 방은 읽기 전용 · 답장은 아이폰에서" : room.channel == .telegram ? "텔레그램 방은 읽기 전용 · 답장은 텔레그램 앱에서" : "크몽 방은 읽기 전용 · 답장은 크몽에서")
                         .font(.system(size: 11.5))
                         .foregroundColor(CraftTheme.textMuted)
                     Spacer()
