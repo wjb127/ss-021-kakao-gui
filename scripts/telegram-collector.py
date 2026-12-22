@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from telethon import TelegramClient, events
 from telethon.errors import FloodWaitError
 from telethon.sessions import StringSession
-from telethon.tl.types import MessageService, User
+from telethon.tl.types import Channel, MessageService, User
 
 HOME = os.path.expanduser("~")
 DB_PATH = os.environ.get("TELEGRAM_COLLECTOR_DB", os.path.join(HOME, ".kakaocli", "telegram.db"))
@@ -28,6 +28,8 @@ SESSION_REF = "op://AI-Agents/ywc5lmhuu2jzainjgaztqzqs4e/password"
 BACKFILL_DAYS = 30
 BACKFILL_MAX = 500
 LOOP_SEC = 60
+DIALOGS_EVERY_SEC = 600  # 고르기 화면용 대화 목록을 다시 올리는 간격
+DIALOGS_MAX = 300
 
 
 def log(msg: str) -> None:
@@ -70,6 +72,13 @@ def open_db() -> sqlite3.Connection:
           PRIMARY KEY (chat_id, msg_id)
         );
         CREATE INDEX IF NOT EXISTS tg_messages_seq ON tg_messages(seq);
+        -- 설정 화면에서 고를 대화 목록 (이름·종류·마지막 시각만. 메시지 내용은 없음)
+        CREATE TABLE IF NOT EXISTS tg_dialogs (
+          chat_id TEXT PRIMARY KEY,
+          title   TEXT NOT NULL,
+          kind    TEXT NOT NULL,                     -- user | group
+          last_at INTEGER                            -- 마지막 메시지 시각 (초)
+        );
         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
         """
     )
@@ -109,6 +118,7 @@ class Collector:
         self.db = db
         self.allowed: set = set()
         self.titles: dict = {}
+        self.dialogs_at = 0.0
 
     def next_seq(self) -> int:
         return (self.db.execute("SELECT COALESCE(MAX(seq), 0) FROM tg_messages").fetchone()[0] or 0) + 1
@@ -145,9 +155,25 @@ class Collector:
         return True
 
     async def load_dialogs(self) -> None:
-        """대화 목록을 한 번 불러 상대 정보 캐시를 채운다 (새 로그인 세션은 캐시가 비어 id 만으로 상대를 못 찾는다)"""
-        async for _ in self.client.iter_dialogs(limit=200):
-            pass
+        """대화 목록을 불러 상대 정보 캐시를 채우고(새 로그인 세션은 캐시가 비어 id 만으로 상대를 못 찾는다)
+        설정 화면에서 고를 수 있게 tg_dialogs 에 올린다. 봇·구독 채널·나와의 대화는 뺀다. 메시지 내용은 읽지 않는다"""
+        rows = []
+        async for d in self.client.iter_dialogs(limit=DIALOGS_MAX):
+            e = d.entity
+            if isinstance(e, User):
+                if e.bot or e.is_self or e.deleted:
+                    continue
+                kind = "user"
+            elif isinstance(e, Channel) and e.broadcast:
+                continue
+            else:
+                kind = "group"
+            rows.append((str(d.id), display_name(e) or "(이름 없음)", kind, int(d.date.timestamp()) if d.date else None))
+        with self.db:
+            self.db.execute("DELETE FROM tg_dialogs")
+            self.db.executemany("INSERT OR REPLACE INTO tg_dialogs (chat_id, title, kind, last_at) VALUES (?, ?, ?, ?)", rows)
+        set_meta(self.db, "dialogs_at", str(int(time.time())))
+        self.dialogs_at = time.monotonic()
 
     async def refresh_allowed(self) -> None:
         wanted = allowed_chats()
@@ -208,6 +234,8 @@ class Collector:
     async def loop(self) -> None:
         while True:
             try:
+                if time.monotonic() - self.dialogs_at > DIALOGS_EVERY_SEC:
+                    await self.load_dialogs()
                 await self.refresh_allowed()
                 total = 0
                 for cid in sorted(self.allowed):

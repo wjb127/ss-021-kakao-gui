@@ -94,6 +94,9 @@ struct DeskSettings: View {
             }
             .craftCard()
 
+            // 텔레그램 수집 대화 고르기 (체크 즉시 저장. 아래 저장 버튼과 무관)
+            TelegramChatPicker(inbox: inbox)
+
             // 단계별 색상 (바로 적용, 이 맥에만 저장)
             VStack(alignment: .leading, spacing: 8) {
                 HStack {

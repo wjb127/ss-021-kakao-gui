@@ -2,6 +2,7 @@
 
 // 설정 모달
 import { AgentTokenSection } from "./SendQueuePanel";
+import { TelegramChatPicker } from "./TelegramChatPicker";
 import { useEffect, useRef, useState } from "react";
 
 interface Props {
@@ -345,6 +346,8 @@ export function SettingsModal({
                 </div>
               )}
             </div>
+
+            <TelegramChatPicker />
 
             <AgentTokenSection />
 
