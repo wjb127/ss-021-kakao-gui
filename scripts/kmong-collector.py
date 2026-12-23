@@ -28,6 +28,8 @@ EGO = os.environ.get("EGO_BROWSER", os.path.join(HOME, ".local", "bin", "ego-bro
 FALLBACK_SEC = 5 * 60
 # 한 번 실행에서 전체 메우기에 쓰는 시간 (ego 실행 제한 RUN_TIMEOUT_SEC 보다 넉넉히 짧게)
 BACKFILL_BUDGET_MS = 150 * 1000
+# 한 번 실행에서 전체 메우기로 받는 메시지 상한 (결과가 1MB 를 넘으면 ego 출력이 잘렸다)
+BACKFILL_MAX_MESSAGES = 3000
 RUN_TIMEOUT_SEC = 240
 
 
@@ -104,16 +106,18 @@ const INPUT = __INPUT__;
 const ALLOWED = [/^\/api\/v5\/inbox-groups\?page=\d+$/, /^\/api\/v5\/inbox-groups\/\d+\/messages\?page=\d+$/];
 const out = { groups: [], readSafe: INPUT.readSafe, error: "" };
 const task = await taskSpace("크몽 인박스 수집");
+let slow = false; // 전체 메우기 중이면 요청 간격을 늘린다
+let msgCount = 0; // 이번 실행에서 받은 메시지 수 (결과 출력이 너무 커지지 않게 메우기를 끊는다)
 try {
   const page = task.page("p1");
   await page.goto("https://kmong.com/robots.txt");
   async function get(path) {
     if (!ALLOWED.some((re) => re.test(path))) throw new Error("허용 안 된 주소");
-    await new Promise((r) => setTimeout(r, 300)); // 크몽에 몰아서 보내지 않게
+    await new Promise((r) => setTimeout(r, slow ? 800 : 300)); // 크몽에 몰아서 보내지 않게 (전체 메우기는 더 천천히)
     const r = await page.fetch(path, { method: "GET", timeout: 15000 });
-    if (r.status === 401 || r.status === 403) { const e = new Error("unauthorized"); e.code = "unauthorized"; throw e; }
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    try { return JSON.parse(r.body); } catch { const e = new Error("unauthorized"); e.code = "unauthorized"; throw e; }
+    if (r.status === 401) { const e = new Error("unauthorized"); e.code = "unauthorized"; throw e; }
+    if (!r.ok) throw new Error(`HTTP ${r.status}`); // 403·429 = 크몽이 막음 (로그인 풀림과 구분)
+    try { return JSON.parse(r.body); } catch { throw new Error(`HTTP ${r.status} JSON 아님`); }
   }
   const started = Date.now();
   const kst = (s) => {
@@ -154,6 +158,8 @@ try {
     out.groups.push(item);
     if (known.full && known.synced === g.created_at) return;
     if (g.is_unread && out.readSafe === "0") return;
+    // 처음 받는 대화(전체 조회)는 이번 실행 상한을 넘으면 다음 실행으로 미룬다. 새 메시지만 받는 대화는 늘 받는다
+    if (!known.full && msgCount >= INPUT.maxMessages) return;
     const fetch = () => (known.full ? fetchNew(gid, known.mid) : fetchAll(gid));
     if (g.is_unread && out.readSafe === "") {
       // 처음 만난 안읽음 대화: 원문 조회 뒤 안읽음이 유지되는지 확인
@@ -165,6 +171,7 @@ try {
       return;
     }
     item.messages = await fetch();
+    msgCount += item.messages.length;
     item.full = true; // 전체를 가져왔거나, 이미 전체가 있는 대화에 새 메시지를 붙였다
   }
   // 1) 최근 대화: 1쪽부터, 바뀐 대화가 하나도 없는 쪽이 나오면 멈춘다 (최대 5쪽.
@@ -182,12 +189,14 @@ try {
   }
   // 2) 전체 메우기: 지난번 멈춘 쪽부터 시간 안에서만. 다 돌면 0
   out.backfillPage = INPUT.backfillPage;
-  while (out.backfillPage > 0 && Date.now() - started < INPUT.budgetMs) {
+  slow = true;
+  const over = () => Date.now() - started >= INPUT.budgetMs || msgCount >= INPUT.maxMessages;
+  while (out.backfillPage > 0 && !over()) {
     const j = await get(`/api/v5/inbox-groups?page=${out.backfillPage}`);
     const rows = j.inbox_groups || [];
     let finished = true;
     for (const g of rows) {
-      if (Date.now() - started >= INPUT.budgetMs) { finished = false; break; }
+      if (over()) { finished = false; break; }
       await handle(g);
     }
     if (!finished) break; // 같은 쪽을 다음 실행에 다시 (끝낸 대화는 건너뜀)
@@ -198,7 +207,9 @@ try {
 } finally {
   await task.finish({ keep: [] });
 }
-console.log("KMONG_JSON:" + JSON.stringify(out));
+// 대화마다 한 줄씩 낸다 (한 줄이 너무 길면 ego 출력에서 잘린다)
+for (const g of out.groups) console.log("KMONG_G:" + JSON.stringify(g));
+console.log("KMONG_JSON:" + JSON.stringify({ ...out, groups: undefined, groupCount: out.groups.length }));
 """
 
 
@@ -208,9 +219,16 @@ def run_ego(payload: dict) -> dict:
     env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + env.get("PATH", "")
     p = subprocess.run([EGO, "nodejs"], input=script, capture_output=True, text=True, timeout=RUN_TIMEOUT_SEC, env=env)
     # ego 는 스크립트의 console.log 를 오류 출력(stderr)으로 낸다 → 두 출력 모두에서 찾는다
+    groups = []
     for line in (p.stdout + "\n" + p.stderr).splitlines():
-        if line.startswith("KMONG_JSON:"):
-            return json.loads(line[len("KMONG_JSON:"):])
+        if line.startswith("KMONG_G:"):
+            groups.append(json.loads(line[len("KMONG_G:"):]))
+        elif line.startswith("KMONG_JSON:"):
+            res = json.loads(line[len("KMONG_JSON:"):])
+            if res.get("groupCount", 0) != len(groups):
+                raise RuntimeError(f"결과 줄 일부 누락 ({len(groups)}/{res.get('groupCount')})")
+            res["groups"] = groups
+            return res
     # 결과 줄이 없으면 ego 실행 자체가 실패. 출력에 대화 내용이 섞일 수 있어 종료 코드만 남긴다
     raise RuntimeError(f"ego 실행 실패 (exit {p.returncode}, 결과 줄 없음)")
 
@@ -240,7 +258,7 @@ def main() -> int:
         known.setdefault(gid, {"lastAt": "", "synced": "", "mid": 0, "full": False})["mid"] = int(mid or 0)
 
     try:
-        res = run_ego({"known": known, "readSafe": get_meta(db, "read_safe", ""), "backfillPage": backfill_page, "budgetMs": BACKFILL_BUDGET_MS})
+        res = run_ego({"known": known, "readSafe": get_meta(db, "read_safe", ""), "backfillPage": backfill_page, "budgetMs": BACKFILL_BUDGET_MS, "maxMessages": BACKFILL_MAX_MESSAGES})
     except Exception as e:
         log(f"조회 실패: {type(e).__name__}: {str(e)[:120]}")
         set_meta(db, "source_error", "ego")
