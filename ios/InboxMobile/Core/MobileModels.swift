@@ -31,7 +31,7 @@ enum Stage: String, CaseIterable, Codable {
 
 /// 연락이 들어온 채널 (데스크 RoomListView.swift MessageChannel 과 같은 판정·글자)
 enum MessageChannel: String, CaseIterable {
-    case all, kakao, sms, telegram, mail, external
+    case all, kakao, sms, telegram, mail, kmong, external
 
     var title: String {
         switch self {
@@ -40,6 +40,7 @@ enum MessageChannel: String, CaseIterable {
         case .sms: return "문자"
         case .telegram: return "텔레그램"
         case .mail: return "메일"
+        case .kmong: return "크몽"
         case .external: return "외부"
         }
     }
@@ -51,6 +52,7 @@ enum MessageChannel: String, CaseIterable {
         case .sms: return "S"
         case .telegram: return "T"
         case .mail: return "@"
+        case .kmong: return "M"
         case .external: return "外"
         }
     }
@@ -95,6 +97,7 @@ struct Room: Decodable, Identifiable, Hashable {
         if id.hasPrefix("manual_sms_") { return .sms }
         if id.hasPrefix("manual_mail_") { return .mail }
         if id.hasPrefix("manual_tg_") { return .telegram }
+        if id.hasPrefix("manual_kmong_") { return .kmong }
         if id.hasPrefix("manual_") { return .external }
         return .kakao
     }

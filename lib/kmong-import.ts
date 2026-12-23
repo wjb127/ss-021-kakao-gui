@@ -1,6 +1,6 @@
 // 크몽 수집기 DB(~/.kakaocli/kmong.db) km_messages → 인박스 크몽 대화방(manual_kmong_*) 가져오기
 // - 수집기(scripts/kmong-collector.py)가 ego lite 로 크몽 메시지함 API 를 조회해 쌓는다. 여기서는 읽기 전용으로만 연다
-// - 크몽 대화 하나 = 대화방 하나. manual_ 접두사라 '외부' 채널로 잡히고 카톡 발송은 막힌다
+// - 크몽 대화 하나 = 대화방 하나. '크몽' 채널로 잡히고(lib/channel.ts) 카톡 발송은 막힌다 (manual_ 접두사)
 // - 고객(client)으로 분류한 방의 새 메시지만 텔레그램 봇으로 알리고 자동 처리에 넘긴다 (문자 가져오기와 같은 규칙)
 // - 처음 생긴 방은 알림 기준 시간보다 오래된 메시지를 읽음으로 둔다 (30일치 메우기가 안 읽음으로 쌓이지 않게)
 // ★ 메시지 내용·이름은 로그에 찍지 않는다
@@ -30,6 +30,38 @@ export const KMONG_CHAT_PREFIX = "manual_kmong_";
 
 export function kmongDbPath(): string {
   return process.env.KMONG_COLLECTOR_DB || path.join(os.homedir(), ".kakaocli", "kmong.db");
+}
+
+/** 수집기가 마지막으로 성공한 조회가 이보다 오래되면 고장으로 본다 (평소 5분마다 조회) */
+const HEALTHY_MAX_AGE_SEC = 20 * 60;
+
+/**
+ * 크몽 수집기가 정상으로 돌고 있나 (첫 수집 완료 + 오류 없음 + 최근 20분 안에 조회 성공).
+ * 정상이면 크몽 알림 묶음(제목 '크몽 새 메시지', 보낸 사람 없음)을 외부 목록에서 숨긴다.
+ * 고장이면 다시 보여서 크몽 연락을 놓치지 않게 한다 (app/api/external)
+ */
+export function kmongCollectorHealthy(nowMs: number = Date.now()): boolean {
+  const dbPath = kmongDbPath();
+  if (!existsSync(dbPath)) return false;
+  let db: Database.Database | null = null;
+  try {
+    db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: 1000 });
+    const rows = db
+      .prepare("SELECT key, value FROM meta WHERE key IN ('first_done', 'source_error', 'last_ok')")
+      .all() as Array<{ key: string; value: string | null }>;
+    const meta = new Map(rows.map((r) => [r.key, r.value ?? ""]));
+    const lastOk = Number(meta.get("last_ok") ?? "0");
+    return (
+      meta.get("first_done") === "1" &&
+      (meta.get("source_error") ?? "") === "" &&
+      Number.isFinite(lastOk) &&
+      nowMs / 1000 - lastOk <= HEALTHY_MAX_AGE_SEC
+    );
+  } catch {
+    return false;
+  } finally {
+    db?.close();
+  }
 }
 
 interface KmRow {

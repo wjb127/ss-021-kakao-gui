@@ -936,7 +936,7 @@ struct RoomListToolbar: View {
 
 // 연락이 들어온 채널. 방 목록·채팅 머리·입력창에 글자 아이콘으로 표시한다
 enum MessageChannel: String, CaseIterable {
-    case all, kakao, sms, telegram, mail, external
+    case all, kakao, sms, telegram, mail, kmong, external
 
     var title: String {
         switch self {
@@ -945,6 +945,7 @@ enum MessageChannel: String, CaseIterable {
         case .sms: return "문자"
         case .telegram: return "텔레그램"
         case .mail: return "메일"
+        case .kmong: return "크몽"
         case .external: return "외부"
         }
     }
@@ -956,6 +957,7 @@ enum MessageChannel: String, CaseIterable {
         case .sms: return "S"
         case .telegram: return "T"
         case .mail: return "@"
+        case .kmong: return "M"
         case .external: return "外"
         }
     }
@@ -967,12 +969,13 @@ enum MessageChannel: String, CaseIterable {
         case .sms: return Color(red: 0.20, green: 0.66, blue: 0.33)
         case .telegram: return Color(red: 0.16, green: 0.64, blue: 0.88)
         case .mail: return Color(red: 0.54, green: 0.36, blue: 0.84)
+        case .kmong: return Color(red: 0.11, green: 0.12, blue: 0.17)
         case .external: return Color(red: 0.88, green: 0.44, blue: 0.23)
         }
     }
 
     var textColor: Color {
-        self == .kakao ? Color(red: 0.23, green: 0.18, blue: 0.0) : .white
+        self == .kakao ? Color(red: 0.23, green: 0.18, blue: 0.0) : (self == .kmong ? Color(red: 1.0, green: 0.83, blue: 0.0) : .white)
     }
 
     /// 아직 수집을 안 붙인 채널은 드롭다운에서 고를 수 없다

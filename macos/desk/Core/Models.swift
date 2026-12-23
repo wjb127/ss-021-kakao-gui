@@ -102,6 +102,7 @@ struct Room: Decodable, Identifiable, Equatable {
         if id.hasPrefix("manual_sms_") { return .sms }
         if id.hasPrefix("manual_mail_") { return .mail }
         if id.hasPrefix("manual_tg_") { return .telegram }
+        if id.hasPrefix("manual_kmong_") { return .kmong }
         if id.hasPrefix("manual_") { return .external }
         return .kakao
     }

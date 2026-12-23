@@ -1512,7 +1512,7 @@ export function ChatView({
       {/* 수집한 크몽 방도 받기만 한다. 답장은 크몽에서 */}
       {!readOnly && chat?.id?.startsWith("manual_kmong_") && (
         <div className="flex items-center gap-2 border-t border-[#D6D8DF] bg-white px-4 py-3 text-xs text-slate-500 shrink-0">
-          <ChannelBadge channel="external" size={16} />
+          <ChannelBadge channel="kmong" size={16} />
           크몽 방은 읽기 전용 · 답장은 크몽에서
         </div>
       )}

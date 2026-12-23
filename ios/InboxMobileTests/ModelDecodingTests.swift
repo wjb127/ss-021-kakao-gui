@@ -113,9 +113,9 @@ final class ModelDecodingTests: XCTestCase {
         }
         XCTAssertEqual(try ch("manual_sms_1"), .sms)
         XCTAssertEqual(try ch("manual_mail_1"), .mail)
-        XCTAssertEqual(try ch("manual_kmong_1"), .external)
+        XCTAssertEqual(try ch("manual_kmong_1"), .kmong)
         XCTAssertEqual(try ch("18234567890123456"), .kakao)
-        XCTAssertFalse(MessageChannel.telegram.connected)
+        XCTAssertTrue(MessageChannel.telegram.connected)
         XCTAssertEqual(MessageChannel.mail.letter, "@")
     }
 

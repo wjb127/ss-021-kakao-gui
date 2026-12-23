@@ -13,6 +13,7 @@ import {
   setExternalThreadStatus,
 } from "@/lib/store";
 import type { ExternalChannel, ExternalThreadStatus } from "@/lib/types";
+import { kmongCollectorHealthy } from "@/lib/kmong-import";
 
 export const dynamic = "force-dynamic";
 
@@ -56,10 +57,12 @@ async function handleGET(req: NextRequest) {
     );
   }
   const limit = parseId(params.get("limit")) ?? 200;
+  // 크몽 수집기가 정상이면 크몽 대화는 크몽 채널의 방(manual_kmong_*)으로 보이니 알림 묶음은 숨긴다
+  const channels = kmongCollectorHealthy() ? CHANNELS.filter((c) => c !== "kmong") : CHANNELS;
   const threads = listExternalThreads({
     status:
       statusParam === "all" ? undefined : (statusParam as ExternalThreadStatus),
-    channels: CHANNELS,
+    channels,
     limit,
   });
   return NextResponse.json({ threads });

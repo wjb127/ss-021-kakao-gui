@@ -109,13 +109,14 @@ enum CraftTheme {
         case .sms: return Color(red: 0.20, green: 0.66, blue: 0.33)
         case .telegram: return Color(red: 0.16, green: 0.64, blue: 0.88)
         case .mail: return Color(red: 0.54, green: 0.36, blue: 0.84)
+        case .kmong: return Color(red: 0.11, green: 0.12, blue: 0.17)
         case .external: return Color(red: 0.88, green: 0.44, blue: 0.23)
         }
     }
 
     /// 채널 배지 글자색 (카톡만 짙은 갈색)
     static func channelTextColor(_ channel: MessageChannel) -> Color {
-        channel == .kakao ? Color(red: 0.23, green: 0.18, blue: 0.0) : .white
+        channel == .kakao ? Color(red: 0.23, green: 0.18, blue: 0.0) : (channel == .kmong ? Color(red: 1.0, green: 0.83, blue: 0.0) : .white)
     }
 
     /// 방 목록 분류 배지 바탕 (흰 글자)
