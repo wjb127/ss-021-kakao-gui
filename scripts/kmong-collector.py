@@ -13,8 +13,15 @@
 #     안읽음이 유지되면 read_safe=1 → 이후 바로 가져온다
 #     안읽음이 풀리면 read_safe=0 → 안읽음 대화는 사용자가 크몽에서 읽은 뒤에만 가져온다
 # ★ 메시지 내용·고객 이름은 표준 출력·오류에 찍지 않는다 (LaunchAgent 로그 파일에 남는다)
+#
+# 로그인이 풀렸을 때(401)
+# - 30분에 한 번, 크몽 로그인 화면의 "카카오" 버튼만 눌러 본다 (ego lite 에 카카오 로그인이 살아 있으면 바로 돌아온다)
+#   카카오 쪽에서 비밀번호·동의·계정 선택을 물으면 아무것도 누르지 않고 멈춘다 (비밀번호는 절대 넣지 않는다)
+# - 그래도 안 되면 텔레그램으로 한 번 알린다. 다시 연결되면 한 번 더 알린다
 import json
 import os
+import urllib.parse
+import urllib.request
 import sqlite3
 import subprocess
 import sys
@@ -31,6 +38,9 @@ BACKFILL_BUDGET_MS = 150 * 1000
 # 한 번 실행에서 전체 메우기로 받는 메시지 상한 (결과가 1MB 를 넘으면 ego 출력이 잘렸다)
 BACKFILL_MAX_MESSAGES = 3000
 RUN_TIMEOUT_SEC = 240
+APP_DB = os.path.join(HOME, ".kakaocli", "kakao-gui.db")
+# 자동 카카오 로그인 시도 간격 (실패해도 크몽·카카오를 자꾸 두드리지 않게)
+LOGIN_RETRY_SEC = 30 * 60
 
 
 def log(msg: str) -> None:
@@ -204,8 +214,40 @@ try {
   }
 } catch (e) {
   out.error = e.code === "unauthorized" ? "unauthorized" : String(e.message || e).slice(0, 80);
+  if (out.error === "unauthorized" && INPUT.tryLogin) out.login = await tryKakaoLogin();
 } finally {
   await task.finish({ keep: [] });
+}
+// 로그인 풀림: 크몽 로그인 화면의 "카카오" 버튼만 누른다. 카카오 화면에서는 아무것도 누르지 않는다
+async function tryKakaoLogin() {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const lp = task.page("p1");
+    await lp.goto("https://kmong.com/login");
+    await sleep(4000);
+    const box = await lp.evaluate(() => {
+      const el = [...document.querySelectorAll("a,button")].find((e) =>
+        /카카오/.test((e.innerText || "") + (e.getAttribute("aria-label") || "") + [...e.querySelectorAll("img")].map((i) => i.alt || "").join("")));
+      if (!el) return null;
+      el.scrollIntoView({ block: "center" });
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    if (!box) return "카카오 버튼 없음";
+    await lp.mouse.click(box.x, box.y, { label: "카카오로 로그인" });
+    for (let i = 0; i < 12; i++) {
+      await sleep(2500);
+      const loc = await lp.evaluate(() => location.hostname + location.pathname);
+      if (/(^|\.)kmong\.com\//.test(loc) && !/\/login/.test(loc)) {
+        const r = await lp.fetch("/api/v5/inbox-groups?page=1", { method: "GET", timeout: 15000 });
+        return r.status === 200 ? "ok" : `로그인 뒤에도 HTTP ${r.status}`;
+      }
+    }
+    const loc = await lp.evaluate(() => location.hostname);
+    return /kakao/.test(loc) ? "카카오 화면에서 멈춤 (비밀번호·동의 필요)" : "로그인 화면에서 안 넘어감";
+  } catch (e) {
+    return "시도 중 오류: " + String(e.message || e).slice(0, 60);
+  }
 }
 // 대화마다 한 줄씩 낸다 (한 줄이 너무 길면 ego 출력에서 잘린다)
 for (const g of out.groups) console.log("KMONG_G:" + JSON.stringify(g));
@@ -235,6 +277,23 @@ def run_ego(payload: dict) -> dict:
     raise RuntimeError(f"ego 실행 실패 (exit {p.returncode}, 결과 줄 없음)")
 
 
+def notify(text: str) -> None:
+    """앱 설정의 텔레그램 봇으로 알린다. 토큰은 찍지 않는다"""
+    try:
+        app = sqlite3.connect(f"file:{APP_DB}?mode=ro", uri=True)
+        conf = dict(app.execute("SELECT key, value FROM app_settings WHERE key IN ('telegram_bot_token','telegram_chat_id','telegram_enabled')"))
+        app.close()
+        if conf.get("telegram_enabled") != "1" or not conf.get("telegram_bot_token") or not conf.get("telegram_chat_id"):
+            log("알림 생략: 텔레그램 설정 꺼짐")
+            return
+        data = urllib.parse.urlencode({"chat_id": conf["telegram_chat_id"], "text": text}).encode()
+        req = urllib.request.Request(f"https://api.telegram.org/bot{conf['telegram_bot_token']}/sendMessage", data=data)
+        with urllib.request.urlopen(req, timeout=15) as r:
+            log(f"텔레그램 알림 보냄 (HTTP {r.status})")
+    except Exception as e:
+        log(f"텔레그램 알림 실패: {type(e).__name__}")
+
+
 def main() -> int:
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
     db = open_db()
@@ -259,8 +318,10 @@ def main() -> int:
     for gid, mid in db.execute("SELECT group_id, MAX(mid) FROM km_messages GROUP BY group_id"):
         known.setdefault(gid, {"lastAt": "", "synced": "", "mid": 0, "full": False})["mid"] = int(mid or 0)
 
+    login_try_at = float(get_meta(db, "login_try_at", "0") or 0)
+    try_login = now - login_try_at >= LOGIN_RETRY_SEC  # ego 스크립트는 401 일 때만 시도한다
     try:
-        res = run_ego({"known": known, "readSafe": get_meta(db, "read_safe", ""), "backfillPage": backfill_page, "budgetMs": BACKFILL_BUDGET_MS, "maxMessages": BACKFILL_MAX_MESSAGES})
+        res = run_ego({"tryLogin": try_login, "known": known, "readSafe": get_meta(db, "read_safe", ""), "backfillPage": backfill_page, "budgetMs": BACKFILL_BUDGET_MS, "maxMessages": BACKFILL_MAX_MESSAGES})
     except Exception as e:
         log(f"조회 실패: {type(e).__name__}: {str(e)[:120]}")
         set_meta(db, "source_error", "ego")
@@ -272,6 +333,18 @@ def main() -> int:
         set_meta(db, "source_error", res["error"])
         set_meta(db, "last_run", int(now))
         set_meta(db, "last_event_id", event_id)
+        if res["error"] == "unauthorized":
+            login = res.get("login")
+            if login:
+                set_meta(db, "login_try_at", int(now))
+                log(f"자동 카카오 로그인: {login}")
+            if login == "ok":
+                set_meta(db, "last_run", 0)  # 다음 실행(1분 뒤)에서 바로 다시 조회
+                return 0
+            if get_meta(db, "logout_alerted", "") != "1":
+                why = f" (자동 로그인: {login})" if login else ""
+                notify(f"[크몽] ego lite 에서 크몽 로그인이 풀렸어{why}. ego lite 에서 크몽에 다시 로그인해 줘. 그동안 크몽 메시지가 인박스에 안 들어와.")
+                set_meta(db, "logout_alerted", "1")
         return 1
 
     prev_safe = get_meta(db, "read_safe", "")
@@ -305,6 +378,9 @@ def main() -> int:
                 (gid, g["partner"], g["lastAt"], 1 if g["unread"] else 0, synced, 1 if (synced and g.get("full")) else 0),
             )
     set_meta(db, "source_error", "")
+    if get_meta(db, "logout_alerted", "") == "1":
+        set_meta(db, "logout_alerted", "")
+        notify("[크몽] 크몽 로그인이 다시 연결돼서 수집을 이어서 해.")
     set_meta(db, "last_run", int(now))
     set_meta(db, "last_ok", int(time.time()))
     set_meta(db, "backfill_page", int(res.get("backfillPage", backfill_page) or 0))
