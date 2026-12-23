@@ -220,7 +220,9 @@ def run_ego(payload: dict) -> dict:
     p = subprocess.run([EGO, "nodejs"], input=script, capture_output=True, text=True, timeout=RUN_TIMEOUT_SEC, env=env)
     # ego 는 스크립트의 console.log 를 오류 출력(stderr)으로 낸다 → 두 출력 모두에서 찾는다
     groups = []
-    for line in (p.stdout + "\n" + p.stderr).splitlines():
+    # splitlines() 는 U+2028·U+0085 같은 문자에서도 줄을 끊어, 그런 글자가 든 메시지에서 JSON 이 깨진다 → \n 으로만 나눈다
+    for line in (p.stdout + "\n" + p.stderr).split("\n"):
+        line = line.rstrip("\r")
         if line.startswith("KMONG_G:"):
             groups.append(json.loads(line[len("KMONG_G:"):]))
         elif line.startswith("KMONG_JSON:"):
