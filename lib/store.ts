@@ -276,6 +276,21 @@ export function markSmsReadUntil(chatId: string, until: string): void {
     .run(chatId, until);
 }
 
+/** 분류가 아직 없는 방만 고객(client)으로 둔다 (사람이 정한 분류는 건드리지 않는다) */
+export function setCategoryIfMissing(chatId: string, category: Category): void {
+  getDb().prepare("INSERT OR IGNORE INTO categories (chat_id, category) VALUES (?, ?)").run(chatId, category);
+}
+
+/** 크몽 방 전체 중 분류가 없는 방을 고객으로 (처음 한 번만. 바꾼 건 수를 돌려준다) */
+export function defaultKmongRoomsToClient(): number {
+  return getDb()
+    .prepare(
+      `INSERT OR IGNORE INTO categories (chat_id, category)
+       SELECT id, 'client' FROM manual_chats WHERE id LIKE 'manual\\_kmong\\_%' ESCAPE '\\'`,
+    )
+    .run().changes;
+}
+
 /** 이 수동 대화방(manual_*)이 이미 있나 */
 export function hasManualChat(id: string): boolean {
   return !!getDb().prepare("SELECT 1 FROM manual_chats WHERE id = ?").get(id);

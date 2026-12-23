@@ -1,6 +1,7 @@
 // 크몽 수집기 DB(~/.kakaocli/kmong.db) km_messages → 인박스 크몽 대화방(manual_kmong_*) 가져오기
 // - 수집기(scripts/kmong-collector.py)가 ego lite 로 크몽 메시지함 API 를 조회해 쌓는다. 여기서는 읽기 전용으로만 연다
 // - 크몽 대화 하나 = 대화방 하나. '크몽' 채널로 잡히고(lib/channel.ts) 카톡 발송은 막힌다 (manual_ 접두사)
+// - 크몽 방은 기본이 고객(client): 새로 생긴 방은 고객으로 둔다 (사람이 잡담 등으로 바꾸면 그대로 둔다)
 // - 고객(client)으로 분류한 방의 새 메시지만 텔레그램 봇으로 알리고 자동 처리에 넘긴다 (문자 가져오기와 같은 규칙)
 // - 처음 생긴 방은 알림 기준 시간보다 오래된 메시지를 읽음으로 둔다 (30일치 메우기가 안 읽음으로 쌓이지 않게)
 // ★ 메시지 내용·이름은 로그에 찍지 않는다
@@ -13,7 +14,9 @@ import {
   getCategories,
   getSetting,
   hasManualChat,
+  defaultKmongRoomsToClient,
   markSmsReadUntil,
+  setCategoryIfMissing,
   setSetting,
   upsertMessages,
   upsertSmsChat,
@@ -145,6 +148,12 @@ export async function importKmongMessages(
 ): Promise<KmongImportResult> {
   const maxAgeMs = Math.max(DEFAULT_NOTIFY_MAX_AGE_MS, 2 * (opts.pollIntervalMs ?? 0));
   const result: KmongImportResult = { imported: 0, chats: 0, pushed: 0 };
+  // 이미 있던 크몽 방도 처음 한 번 고객으로 (분류가 없는 방만)
+  if (getSetting("kmong_default_client_done") !== "1") {
+    const n = defaultKmongRoomsToClient();
+    setSetting("kmong_default_client_done", "1");
+    console.log(`[kmong] 기존 크몽 방 ${n}개를 고객으로 분류`);
+  }
   const read = readRows();
   if (!read) return result;
   if (read.rows.length === 0) {
@@ -184,7 +193,10 @@ export async function importKmongMessages(
   upsertMessages(messages);
   for (const [chatId, room] of rooms) {
     upsertSmsChat(chatId, room.name, room.lastAt);
-    if (room.isNew) markSmsReadUntil(chatId, toIso(now.getTime() - maxAgeMs) ?? room.lastAt);
+    if (room.isNew) {
+      markSmsReadUntil(chatId, toIso(now.getTime() - maxAgeMs) ?? room.lastAt);
+      setCategoryIfMissing(chatId, "client");
+    }
   }
   setSetting(CURSOR_KEY, String(read.lastSeq));
   result.imported = messages.length;
