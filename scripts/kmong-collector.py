@@ -19,6 +19,7 @@
 #   → 크몽 메인을 한 번 열어 토큰을 새로 받고 다시 조회한다 (2026-12-23 실측: 메인 방문 뒤 401 → 200)
 # - 그래도 401 이면 진짜 로그아웃 → 텔레그램으로 한 번 알린다. 다시 연결되면 한 번 더 알린다
 # - 로그인은 자동으로 하지 않는다 (비밀번호 입력·로그인 버튼 누르기 없음)
+import fcntl
 import json
 import os
 import urllib.parse
@@ -31,6 +32,7 @@ from datetime import datetime
 
 HOME = os.path.expanduser("~")
 DB_PATH = os.environ.get("KMONG_COLLECTOR_DB", os.path.join(HOME, ".kakaocli", "kmong.db"))
+LOCK_PATH = os.path.join(HOME, ".kakaocli", "kmong-collector.lock")
 EVENTS_DB = os.path.join(HOME, ".kakaocli", "collector.db")
 EGO = os.environ.get("EGO_BROWSER", os.path.join(HOME, ".local", "bin", "ego-browser"))
 FALLBACK_SEC = 5 * 60
@@ -149,48 +151,56 @@ try {
     for (let p = 1; p <= 10; p++) {
       const j = await get(`/api/v5/inbox-groups/${gid}/messages?page=${p}`);
       const rows = j.messages || [];
-      for (const m of rows) if (m.MID > knownMid && kst(m.sent_at)) msgs.push(toMsg(m));
-      if (!rows.length || p >= (j.last_page || 1) || rows[0].MID <= knownMid) break;
+      let minMid = Infinity;
+      for (const m of rows) {
+        if (m.MID < minMid) minMid = m.MID;
+        if (m.MID > knownMid && kst(m.sent_at)) msgs.push(toMsg(m));
+      }
+      if (!rows.length || p >= (j.last_page || 1) || minMid <= knownMid) break;
     }
     return msgs;
   }
-  // 대화 전체: 마지막 쪽까지 (중복은 수집기 DB 의 (대화, MID) 키가 막는다)
+  // 대화 전체: 마지막 쪽까지 (중복은 수집기 DB 의 (대화, MID) 키가 막는다. 60쪽 상한 초과 시 무한 재조회 대신 truncated 집계)
   async function fetchAll(gid) {
     const msgs = [];
     for (let p = 1; p <= 60; p++) {
       const j = await get(`/api/v5/inbox-groups/${gid}/messages?page=${p}`);
       const rows = j.messages || [];
       for (const m of rows) if (kst(m.sent_at)) msgs.push(toMsg(m));
-      if (!rows.length || p >= (j.last_page || 1)) break;
+      if (!rows.length || p >= (j.last_page || 1)) return msgs;
     }
+    out.truncated = (out.truncated || 0) + 1;
     return msgs;
   }
   const done = new Set();
-  // 대화 하나 처리. 바뀐 게 없으면 건너뛴다
-  async function handle(g) {
+  // 대화 하나 처리. 바뀐 게 없으면 건너뛴다. 실제로 원문을 조회했으면 true
+  async function handle(g, pageNum) {
     const gid = String(g.inbox_group_id);
-    if (done.has(gid)) return;
+    if (done.has(gid)) return false;
     done.add(gid);
     const known = INPUT.known[gid] || { lastAt: "", synced: "", mid: 0, full: false };
     const item = { gid, partner: g.partner?.username || "", lastAt: g.created_at, unread: !!g.is_unread, messages: null, full: false };
     out.groups.push(item);
-    if (known.full && known.synced === g.created_at) return;
-    if (g.is_unread && out.readSafe === "0") return;
+    if (known.full && known.synced === g.created_at) return false;
+    if (g.is_unread && out.readSafe === "0") return false;
     // 처음 받는 대화(전체 조회)는 이번 실행 상한을 넘으면 다음 실행으로 미룬다. 새 메시지만 받는 대화는 늘 받는다
-    if (!known.full && msgCount >= INPUT.maxMessages) return;
-    const fetch = () => (known.full ? fetchNew(gid, known.mid) : fetchAll(gid));
+    if (!known.full && msgCount >= INPUT.maxMessages) return false;
+    const load = () => (known.full ? fetchNew(gid, known.mid) : fetchAll(gid));
     if (g.is_unread && out.readSafe === "") {
-      // 처음 만난 안읽음 대화: 원문 조회 뒤 안읽음이 유지되는지 확인
-      item.messages = await fetch();
+      // 처음 만난 안읽음 대화: 원문 조회 뒤 같은 쪽을 다시 읽어 안읽음이 유지되는지 확인
+      item.messages = await load();
+      msgCount += item.messages.length;
       item.full = true;
-      const again = (await get("/api/v5/inbox-groups?page=1")).inbox_groups || [];
+      const again = (await get(`/api/v5/inbox-groups?page=${pageNum}`)).inbox_groups || [];
       const after = again.find((x) => String(x.inbox_group_id) === gid);
-      out.readSafe = after && after.is_unread ? "1" : "0";
-      return;
+      // 같은 쪽에서 밀려 안 보이면 0으로 오판하지 않고 다음 실행에서 다시 확인한다
+      if (after) out.readSafe = after.is_unread ? "1" : "0";
+      return true;
     }
-    item.messages = await fetch();
+    item.messages = await load();
     msgCount += item.messages.length;
     item.full = true; // 전체를 가져왔거나, 이미 전체가 있는 대화에 새 메시지를 붙였다
+    return true;
   }
   // 1) 최근 대화: 1쪽부터, 바뀐 대화가 하나도 없는 쪽이 나오면 멈춘다 (최대 5쪽.
   //    맥이 잠들었거나 로그인이 풀렸다 돌아와 15개보다 많이 밀려도 놓치지 않게)
@@ -198,12 +208,15 @@ try {
     const j = await get(`/api/v5/inbox-groups?page=${p}`);
     const rows = j.inbox_groups || [];
     let changed = false;
+    let fetchedInPage = false;
     for (const g of rows) {
       const k = INPUT.known[String(g.inbox_group_id)];
       if (!k || k.synced !== g.created_at) changed = true;
-      await handle(g);
+      if (await handle(g, p)) fetchedInPage = true;
     }
     if (!changed || !rows.length || p >= (j.last_page || 1)) break;
+    // 상한에 걸린 뒤 이 쪽에서 더 가져온 게 없거나 전부 미수집 백필뿐이면 나머지 쪽 헛조회를 멈춘다
+    if (msgCount >= INPUT.maxMessages && (!fetchedInPage || rows.every((g) => !(INPUT.known[String(g.inbox_group_id)]?.full)))) break;
   }
   // 2) 전체 메우기: 지난번 멈춘 쪽부터 시간 안에서만. 다 돌면 0
   out.backfillPage = INPUT.backfillPage;
@@ -215,7 +228,7 @@ try {
     let finished = true;
     for (const g of rows) {
       if (over()) { finished = false; break; }
-      await handle(g);
+      await handle(g, out.backfillPage);
     }
     if (!finished) break; // 같은 쪽을 다음 실행에 다시 (끝낸 대화는 건너뜀)
     out.backfillPage = !rows.length || out.backfillPage >= (j.last_page || 1) ? 0 : out.backfillPage + 1;
@@ -276,6 +289,13 @@ def notify(text: str) -> bool:
 
 def main() -> int:
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    # launchd 와 수동 실행이 겹쳐 같은 ego 공간·DB 를 건드리지 않게
+    lock = open(LOCK_PATH, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        log("이미 다른 크몽 수집기가 돌고 있어 끝냄")
+        return 0
     db = open_db()
     now = time.time()
     event_id = latest_kmong_event()
@@ -303,13 +323,13 @@ def main() -> int:
     except Exception as e:
         log(f"조회 실패: {type(e).__name__}: {str(e)[:120]}")
         set_meta(db, "source_error", "ego")
-        set_meta(db, "last_run", int(now))
+        set_meta(db, "last_run", int(time.time()))
         return 1
 
     if res.get("error"):
         log(f"조회 에러: {res['error']}")
         set_meta(db, "source_error", res["error"])
-        set_meta(db, "last_run", int(now))
+        set_meta(db, "last_run", int(time.time()))
         set_meta(db, "last_event_id", event_id)
         if res["error"] == "unauthorized" and get_meta(db, "logout_alerted", "") != "1":
             # 알림이 실패하면 표시를 남기지 않아 다음 시도(5분 뒤)에 다시 보낸다
@@ -353,11 +373,14 @@ def main() -> int:
     if get_meta(db, "logout_alerted", "") == "1":
         set_meta(db, "logout_alerted", "")
         notify("[크몽] 크몽 로그인이 다시 연결돼서 수집을 이어서 해.")
-    set_meta(db, "last_run", int(now))
-    set_meta(db, "last_ok", int(time.time()))
+    done_at = int(time.time())
+    set_meta(db, "last_run", done_at)
+    set_meta(db, "last_ok", done_at)
     set_meta(db, "backfill_page", int(res.get("backfillPage", backfill_page) or 0))
     set_meta(db, "last_event_id", event_id)
     set_meta(db, "first_done", "1")
+    if res.get("truncated"):
+        log(f"전체 수집 60쪽 상한 도달 대화: {res['truncated']}개")
     full = db.execute("SELECT COUNT(*) FROM km_groups WHERE full_done = 1").fetchone()[0]
     log(f"{reason}: 대화 {len(res.get('groups', []))}개 확인, {fetched}개 원문 조회, 새 메시지 {added}개 (전체 수집 끝난 대화 {full}개, 메우기 쪽 {res.get('backfillPage', backfill_page)})")
     return 0

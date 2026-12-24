@@ -28,9 +28,8 @@ struct TelegramChatPicker: View {
     }
 
     private func day(_ iso: String?) -> String {
-        guard let iso, let d = ISO8601DateFormatter().date(from: iso) else { return "" }
-        let c = Calendar.current.dateComponents([.month, .day], from: d)
-        return "\(c.month ?? 0)/\(c.day ?? 0)"
+        guard let iso, let d = DateParsing.parseISO(iso) else { return "" }
+        return DateParsing.shortDateFormatter.string(from: d)
     }
 
     var body: some View {

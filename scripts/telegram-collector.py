@@ -116,6 +116,7 @@ class Collector:
     def __init__(self, client: TelegramClient, db: sqlite3.Connection):
         self.client = client
         self.db = db
+        self.db_lock = asyncio.Lock()
         self.allowed: set = set()
         self.titles: dict = {}
         self.dialogs_at = 0.0
@@ -140,18 +141,21 @@ class Collector:
         if not text and not has_media:
             return False
         kind = "user" if not chat_id.startswith("-") else "group"
-        self.db.execute(
-            """INSERT INTO tg_messages (seq, chat_id, msg_id, chat_title, chat_kind, sender_id, sender_name, is_from_me, text, has_media, at, edited)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(chat_id, msg_id) DO UPDATE SET
-                 seq = excluded.seq, chat_title = excluded.chat_title, text = excluded.text,
-                 has_media = excluded.has_media, edited = excluded.edited""",
-            (
-                self.next_seq(), chat_id, m.id, self.titles.get(chat_id, ""), kind,
-                str(m.sender_id or ""), "" if m.out else display_name(sender),
-                1 if m.out else 0, text, has_media, int(m.date.timestamp()), 1 if edited else 0,
-            ),
-        )
+        # 네트워크 await(get_sender)를 끝낸 뒤 락 안에서 단일 트랜잭션으로 저장해 on_message·loop 경합을 막는다
+        async with self.db_lock:
+            with self.db:
+                self.db.execute(
+                    """INSERT INTO tg_messages (seq, chat_id, msg_id, chat_title, chat_kind, sender_id, sender_name, is_from_me, text, has_media, at, edited)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(chat_id, msg_id) DO UPDATE SET
+                         seq = excluded.seq, chat_title = excluded.chat_title, text = excluded.text,
+                         has_media = excluded.has_media, edited = excluded.edited""",
+                    (
+                        self.next_seq(), chat_id, m.id, self.titles.get(chat_id, ""), kind,
+                        str(m.sender_id or ""), "" if m.out else display_name(sender),
+                        1 if m.out else 0, text, has_media, int(m.date.timestamp()), 1 if edited else 0,
+                    ),
+                )
         return True
 
     async def load_dialogs(self) -> None:
@@ -169,10 +173,14 @@ class Collector:
             else:
                 kind = "group"
             rows.append((str(d.id), display_name(e) or "(이름 없음)", kind, int(d.date.timestamp()) if d.date else None))
-        with self.db:
-            self.db.execute("DELETE FROM tg_dialogs")
-            self.db.executemany("INSERT OR REPLACE INTO tg_dialogs (chat_id, title, kind, last_at) VALUES (?, ?, ?, ?)", rows)
-        set_meta(self.db, "dialogs_at", str(int(time.time())))
+        async with self.db_lock:
+            with self.db:
+                self.db.execute("DELETE FROM tg_dialogs")
+                self.db.executemany("INSERT OR REPLACE INTO tg_dialogs (chat_id, title, kind, last_at) VALUES (?, ?, ?, ?)", rows)
+                self.db.execute(
+                    "INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    ("dialogs_at", str(int(time.time()))),
+                )
         self.dialogs_at = time.monotonic()
 
     async def refresh_allowed(self) -> None:
@@ -207,7 +215,8 @@ class Collector:
 
     async def catch_up(self, chat_id: str) -> int:
         """마지막으로 저장한 메시지 뒤를 메운다. 처음이면 최근 30일(최대 500개)"""
-        last = self.db.execute("SELECT MAX(msg_id) FROM tg_messages WHERE chat_id = ?", (chat_id,)).fetchone()[0]
+        async with self.db_lock:
+            last = self.db.execute("SELECT MAX(msg_id) FROM tg_messages WHERE chat_id = ?", (chat_id,)).fetchone()[0]
         n = 0
         if last:
             async for m in self.client.iter_messages(int(chat_id), min_id=last, reverse=True):
@@ -221,15 +230,13 @@ class Collector:
                 batch.append(m)
             for m in reversed(batch):
                 n += await self.store(chat_id, m)
-        self.db.commit()
         return n
 
     async def on_message(self, event, edited: bool = False) -> None:
         cid = str(event.chat_id)
         if cid not in self.allowed:
             return
-        if await self.store(cid, event.message, edited=edited):
-            self.db.commit()
+        await self.store(cid, event.message, edited=edited)
 
     async def loop(self) -> None:
         while True:
@@ -242,15 +249,17 @@ class Collector:
                     total += await self.catch_up(cid)
                 if total:
                     log(f"메운 메시지 {total}개")
-                set_meta(self.db, "heartbeat", str(int(time.time())))
-                set_meta(self.db, "source_error", "")
+                async with self.db_lock:
+                    set_meta(self.db, "heartbeat", str(int(time.time())))
+                    set_meta(self.db, "source_error", "")
             except FloodWaitError as e:
                 log(f"요청이 많아 {e.seconds}초 기다림")
                 await asyncio.sleep(e.seconds + 1)
                 continue
             except Exception as e:
                 log(f"메우기 에러: {type(e).__name__}")
-                set_meta(self.db, "source_error", type(e).__name__)
+                async with self.db_lock:
+                    set_meta(self.db, "source_error", type(e).__name__)
             await asyncio.sleep(LOOP_SEC)
 
 

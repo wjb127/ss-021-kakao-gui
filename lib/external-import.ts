@@ -20,6 +20,7 @@ import {
 } from "./store";
 import { sendPush } from "./telegram";
 import { maskText, maskedRecentText } from "./masker";
+import { kmongCollectorHealthy } from "./kmong-import";
 import type { ExternalChannel } from "./types";
 
 const CURSOR_KEY = "external_import_cursor";
@@ -246,6 +247,11 @@ async function notifyNewThread(
   if (!thread || thread.channel === "kakao") return false;
   // 광고·공지성 알림은 알리지 않는다 (레이더 wants_draft = false)
   if (!thread.actionable || thread.notified) return false;
+  // 크몽 수집기가 정상이면 크몽 방(manual_kmong_*)에서 상대 이름으로 알림이 가므로 중복 알림을 막는다
+  if (thread.channel === "kmong" && kmongCollectorHealthy(now.getTime())) {
+    markExternalThreadNotified(thread.id);
+    return false;
+  }
   if (now.getTime() - new Date(thread.lastAt).getTime() > maxAgeMs)
     return false;
 

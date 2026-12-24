@@ -115,6 +115,7 @@ export async function importTelegramMessages(
       is_from_me: row.is_from_me === 1,
       timestamp,
       type: "text",
+      is_edited: row.edited === 1,
     };
     messages.push(message);
     const room = rooms.get(chatId) ?? {
